@@ -137,6 +137,8 @@ int StoreImage(RECT *rect, u_long *p)
 
 int MoveImage(RECT *rect, int x, int y)
 {
+    if (rect->w == 0 || rect->h == 0)
+        return -1;
     GpuCopyVram(rect->x, rect->y, x, y, rect->w, rect->h);
     DrawDone();
     return 0;
