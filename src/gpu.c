@@ -661,8 +661,12 @@ void GpuReadVram(int x, int y, int w, int h, uint16_t *dst)
 void GpuCopyVram(int sx, int sy, int dx, int dy, int w, int h)
 {
     int i, j;
-    if (w == 0) w = 1024;
-    if (h == 0) h = 512;
+    if (w == 0 && h == 0) {
+        w = 1024;
+        h = 512;
+    } else if (w == 0 || h == 0) {
+        return;
+    }
     if (sRenderer) {
         sRenderer->vramRead(sx, sy, w, h);
     }
