@@ -840,7 +840,7 @@ def headless_disc(path):
 
 
 def fetch_tools():
-    """Fetches the build tools for a Linux tarball, which comes without them (the AppImage brings its own)."""
+    """Fetches the build tools for a Linux checkout (the releases bring their own)."""
     print("progress 0.01 Downloading the build tools")
     process = subprocess.Popen([sys.executable, "-u", os.path.join(PORT_DIR, "tools", "fetch_toolchain.py"), TOOLCHAIN],
                                cwd=PORT_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

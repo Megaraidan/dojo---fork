@@ -1,17 +1,50 @@
 #!/usr/bin/env python3
-"""Package a complete x86_64 AppImage; no disc or generated game assets are accepted."""
+"""Package the complete x86_64 program twice: as an AppImage, and as a tarball of the same files.
+
+No disc or generated game assets are accepted. RecompLauncher's list of games names the tarball for Linux, so it
+has to be as complete as the AppImage: the player's system may have no Python, or an older glibc."""
 import argparse
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 
 from fetch_toolchain import APPIMAGETOOL, APPIMAGE_RUNTIME, APPIMAGE_RUNTIME_LICENSE, LINUX_APPIMAGE_VERSION, download, sha256
 from make_linux_icon import make_icon
 from release_licenses import collect_cmake_notices, collect_linux_notices
 from make_release import HERE, DIST, add_decomp, repository_files, version
+
+
+# The tarball's program, and the one recomplauncher.json names for it. The launcher that starts it can be an AppImage
+# itself, whose APPDIR and APPIMAGE aren't Dojo's.
+START = b"""#!/bin/sh
+# Opens Dojo's launcher, or does what recomplauncher.json asks of it (--prepare, --play).
+set -eu
+APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export APPDIR
+unset APPIMAGE ARGV0 OWD
+exec "$APPDIR/AppRun" "$@"
+"""
+
+
+def make_tarball(appdir, archive, prefix, epoch):
+    """The AppDir as a tarball with Dojo.sh to start it, its links and permissions kept, owned by nobody."""
+    def clean(info):
+        info.uid = info.gid = 0
+        info.uname = info.gname = ''
+        info.mtime = epoch
+        return info
+
+    with tarfile.open(archive, 'w:gz', compresslevel=9) as out:
+        start = clean(tarfile.TarInfo(prefix + 'Dojo.sh'))
+        start.mode, start.size = 0o755, len(START)
+        out.addfile(start, io.BytesIO(START))
+        for path in sorted(appdir.rglob('*')):
+            out.add(path, prefix + path.relative_to(appdir).as_posix(), recursive=False, filter=clean)
 
 
 def main():
@@ -88,6 +121,9 @@ No disc images or extracted game assets are distributed.
     env = dict(os.environ, ARCH='x86_64', SOURCE_DATE_EPOCH=os.environ.get('SOURCE_DATE_EPOCH', '0'))
     if args.appdir_only:
         return
+    tarball = dist / ('Dojo-%s-linux.tar.gz' % version())
+    make_tarball(appdir, tarball, 'Dojo-%s/' % version(), epoch)
+    print(tarball)
     downloads = dist / '_downloads'
     downloads.mkdir(exist_ok=True)
     appimagetool = downloads / 'appimagetool-x86_64.AppImage'

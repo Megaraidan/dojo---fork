@@ -1,6 +1,6 @@
 # Linux distribution and update support
 
-How the Linux AppImage is made, where it keeps things, and how its updates are tested.
+How the Linux AppImage and tarball are made, where it keeps things, and how its updates are tested.
 
 ## Installation
 
@@ -11,8 +11,7 @@ assets are distributed. Later launches reuse a completed compatible build. The e
 remains available for explicit rebuilds and retries.
 
 The launcher, bundled Python/Tcl/Tk, and build tools run as x86_64. The game remains i686, compiled
-by the original Zig 0.14.1 target and flags. The decompilation commit is unchanged. This work adds
-no crossplay and makes no multiplayer protocol or simulation revision changes.
+by the original Zig 0.14.1 target and flags.
 
 Dojo does not install files in system directories, require an administrator password, or register a
 daemon. AppImage integration tools can use the desktop entry and icon in the AppDir. Tk uses
@@ -53,9 +52,9 @@ No glibc, Mesa driver, NVIDIA implementation, or kernel-dependent graphics stack
 The preflight identifies missing i686 execution/loader support and basic display clients; other runtime
 errors appear in the existing game log and launcher error output.
 
-The source tarball retains its existing Debian SDL package and its glibc 2.38 requirement. The new
-baseline-built SDL is specific to the complete AppImage toolchain; changing the tarball's toolchain is
-outside this change's compatibility-preserving dependency path.
+`Dojo-<version>-linux.tar.gz` holds the AppImage's files as a folder, with `Dojo.sh` to start them, so its
+requirements are the same (less FUSE). It is what RecompLauncher installs: its list of games names that file.
+A checkout fetches Debian's SDL package instead (`tools/fetch_toolchain.py`), which needs glibc 2.38.
 
 ## Resource and data paths
 
@@ -94,7 +93,7 @@ x86_64 SDL is loaded explicitly by the launcher and never added to the game's li
 Legacy `launcher.json`, `build/dojo.ini` (or `dojo.ini`), `saves/`, and `replays/` beside the launcher
 are copied to XDG locations without overwriting existing files or deleting originals. For AppImages,
 the original AppImage's directory is also checked. Conflicting existing destination files win; users
-can manually compare the preserved originals. A development checkout and source tarball retain their
+can manually compare the preserved originals. A development checkout and an unpacked tarball keep their
 local source, toolchain and build directories, while using Linux XDG settings and game data.
 Windows retains its existing portable layout.
 
@@ -236,8 +235,8 @@ On Windows, `python tools/test_windows_update.py` packages a temporary next-vers
 the real existing Windows update UI and batch installer against a loopback-only manifest. It verifies
 installed bytes, the new GUI version title, retained settings/bindings/disc selection and a save sentinel.
 It also tests the packaged RecompLauncher entry points with a synthetic invalid disc. It never builds or
-publishes the game. The manifest job opens the checkout and Linux tarball GUIs using bundled Python/Tk,
-checks the expected source/build layout, and validates all four release checksums.
+publishes the game. The manifest job opens the checkout's GUI with the bundled Python/Tk and the tarball
+with only what it brings, checks the expected source/build layout, and validates all four release checksums.
 
 For a disc-enabled Linux multiplayer smoke test, supply the already-built game executable and the
 original `.bin` image (not a `.cue`):

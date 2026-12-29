@@ -97,33 +97,26 @@ game's own folder.
 Online, Windows and Linux players play each other. DualSense haptics are Windows only (Linux gets the controller's
 rumble).
 
-**The tarball**, `Dojo-<version>-linux.tar.gz`, is the source and the launcher for the system's own Python. Its build
-tools are downloaded, and the SDL among them needs glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39 and later)
-and these 32-bit libraries:
+**The tarball**, `Dojo-<version>-linux.tar.gz`, is the same program as a plain folder, for a system where AppImages
+don't open: unpack it anywhere (`tar xf Dojo-<version>-linux.tar.gz`) and run `Dojo.sh` in it. It doesn't update
+itself: download the new one.
+
+**The 32-bit libraries**, if your system hasn't got them:
 
 - Debian / Ubuntu: `sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install
   libc6:i386 mesa-vulkan-drivers:i386 libvulkan1:i386 libx11-6:i386 libxext6:i386 libxcursor1:i386
-  libxi6:i386 libxrandr2:i386 libxss1:i386 libxfixes3:i386 libxkbcommon0:i386 libwayland-client0:i386
-  libwayland-cursor0:i386 libwayland-egl1:i386 libdecor-0-0:i386 libasound2t64:i386 libpulse0:i386
-  libpipewire-0.3-0t64:i386 libdrm2:i386 libgbm1:i386 libsndio7.0:i386` (NVIDIA's driver brings its own
-  32-bit Vulkan: install its 32-bit libraries instead of mesa's), and `python3-tk` for the launcher.
+  libxi6:i386 libxrandr2:i386 libxkbcommon0:i386 libwayland-client0:i386 libwayland-cursor0:i386
+  libwayland-egl1:i386 libpulse0:i386` (NVIDIA's driver brings its own 32-bit Vulkan: install its 32-bit
+  libraries instead of mesa's).
 - Arch: enable `[multilib]`, then `sudo pacman -S lib32-glibc lib32-vulkan-icd-loader lib32-mesa
   lib32-vulkan-radeon` (or `lib32-vulkan-intel`, or `lib32-nvidia-utils`) `lib32-libx11 lib32-libxext
-  lib32-libxcursor lib32-libxi lib32-libxrandr lib32-libxss lib32-libxkbcommon lib32-wayland lib32-libdecor
-  lib32-alsa-lib lib32-libpulse lib32-pipewire tk`.
+  lib32-libxcursor lib32-libxi lib32-libxrandr lib32-libxkbcommon lib32-wayland lib32-libpulse`.
 
-1. Download `Dojo-<version>-linux.tar.gz` from the [Releases](https://github.com/tisquantum/dojo/releases)
-   page and unpack it anywhere (`tar xf Dojo-<version>-linux.tar.gz`).
-2. In its folder, run **`python3 launcher.pyw`**. The first time, the **Build** tab's **Fetch toolchain**
-   downloads the Linux toolchain (Zig, CMake, Ninja, SDL3, glslang: about 120 MB, each checked by SHA-256).
-3. Then as on Windows: choose your disc image, your settings, and **Play** (the first time builds the game).
-
-Without the launcher: `python3 tools/fetch_toolchain.py`, then
+**From a checkout**: `python3 launcher.pyw` (needs `python3-tk`), whose **Build** tab's **Fetch toolchain** downloads the
+tools, or without the launcher `python3 tools/fetch_toolchain.py`, then
 `toolchain/cmake/bin/cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOJO_DECOMP_DIR=decomp
--DDOJO_DISC=<your disc .bin>`, `toolchain/cmake/bin/cmake --build build`, and `build/dojo "<your disc .bin>"`
-(it finds `libSDL3.so.0` beside it).
-
-The tarball doesn't update itself: download the new one and keep `saves/` and `build/dojo.ini`.
+-DDOJO_DISC=<your disc .bin>`, `toolchain/cmake/bin/cmake --build build`, and `build/dojo "<your disc .bin>"`. The SDL
+fetched this way is Debian's, which needs glibc 2.38 or newer and more 32-bit libraries.
 
 ### Controls
 

@@ -4,7 +4,6 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -77,17 +76,6 @@ class WindowsReleaseIntegrationTest(unittest.TestCase):
                     for name in files:
                         self.assertIn(prefix + name, archive.namelist())
                     self.assertNotIn(prefix + 'Dojo.sh', archive.namelist())   # Proton players would get it
-            with tarfile.open(root / ('dist/Dojo-%s-linux.tar.gz' % ver)) as archive:
-                names = archive.getnames()
-                self.assertFalse(any(n.endswith('/Dojo.exe') or '/toolchain/' in n for n in names))
-                self.assertTrue(any(n.endswith('/dojo_update.py') for n in names))
-                # What RecompLauncher needs on Linux: its setup file, and a program that runs there.
-                top = 'Dojo-%s/' % ver
-                self.assertIn(top + 'recomplauncher.json', names)
-                start = archive.getmember(top + 'Dojo.sh')
-                self.assertEqual(start.mode, 0o755)
-                self.assertNotIn(b'\r', archive.extractfile(start).read())
-                self.assertNotIn(b'\r', archive.extractfile(top + 'launcher.pyw').read())
             manifest = json.loads((root / 'dist/dojo-update.json').read_text())
             update = root / ('dist/Dojo-%s-update.zip' % ver)
             self.assertEqual(manifest['version'], ver)
