@@ -2,12 +2,16 @@
 
     statediff.py A.bin A_stderr.txt A.pdb B.bin B_stderr.txt B.pdb
 
+For a Linux build, give the unstripped game itself in place of the PDB: a Windows run and a Linux one of the same
+inputs can be compared too.
+
 The stderr logs give the dumps' region addresses ("region i base size", printed with the dump); the PDBs
 name the variables in the simulation's sections, compared by name, so that a build which adds variables
 can still be checked against one without them. PSX RAM and the I/O page are compared byte for byte; the
 VRAM copy and the game's stack are ignored. """
 
 import re
+import struct
 import subprocess
 import sys
 
@@ -25,8 +29,32 @@ def regions(log):
     return out
 
 
+def elf_symbols(path, everything):
+    """The same from a 32-bit ELF's symbol table (a static variable's name without the compiler's suffix)."""
+    data = open(path, 'rb').read()
+    shoff, = struct.unpack_from('<I', data, 0x20)
+    shentsize, shnum = struct.unpack_from('<HH', data, 0x2E)
+    headers = [struct.unpack_from('<10I', data, shoff + i * shentsize) for i in range(shnum)]
+    found = {}
+    for h in headers:
+        if h[1] != 2:   # SHT_SYMTAB
+            continue
+        names = headers[h[6]][4]
+        for at in range(h[4], h[4] + h[5], 16):
+            name, value, size, info, other, section = struct.unpack_from('<IIIBBH', data, at)
+            kind = info & 15
+            if not section or not value or kind not in ((1, 2) if everything else (1,)):
+                continue
+            text = data[names + name:data.index(b'\0', names + name)].decode()
+            found.setdefault(value, re.sub(r'^\w+\.(?=[A-Za-z_])|\.\d+$', '', text))
+    return found
+
+
 def symbols(pdb, everything=False):
     """address -> name of the variables (or, with everything, also the functions and other publics)."""
+    with open(pdb, 'rb') as f:
+        if f.read(4) == b'\x7fELF':
+            return elf_symbols(pdb, everything)
     args = [PDBUTIL, 'dump', '-symbols', '-globals', '-section-headers'] + (['-publics'] if everything else [])
     text = subprocess.run(args + [pdb], capture_output=True, text=True).stdout
     sections = {}
@@ -72,7 +100,6 @@ class Pointers:
 
 def same(x, y, px, py):
     """The offsets at which two variables differ, pointers into the image compared by what they name."""
-    import struct
     diffs = []
     n = min(len(x), len(y))
     i = 0
@@ -123,6 +150,9 @@ def main():
     ra, rb = regions(a_log), regions(b_log)
     sa, sb = open(a_bin, 'rb').read(), open(b_bin, 'rb').read()
     va, vb = named(sa, ra, symbols(a_pdb)), named(sb, rb, symbols(b_pdb))
+    for path, found in ((a_pdb, va), (b_pdb, vb)):
+        if not found:
+            sys.exit('%s names no variables of the simulation (a stripped build?)' % path)
     pa, pb = Pointers(symbols(a_pdb, True)), Pointers(symbols(b_pdb, True))
     differ = 0
     for name in sorted(set(va) & set(vb)):
@@ -151,7 +181,7 @@ def main():
         print('%s: %d bytes differ in %d ranges %s' % (
             label, len(diffs), len(ranges),
             ' '.join('%x-%x' % (ra[index][0] + s, ra[index][0] + e) for s, e in ranges[:12])))
-    print('%d variables differ' % differ)
+    print('%d of %d variables differ' % (differ, len(set(va) & set(vb))))
 
 
 main()

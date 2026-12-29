@@ -26,6 +26,7 @@
 #include "online.h"
 #include "netplay.h"
 #include "savestate.h"
+#include "sharedstate.h"
 #include "settings.h"
 #include "host.h"
 #include "pc_rules.h"
@@ -43,14 +44,15 @@
 #define DELAY_DECIDE_MS 4000   /* setup decides its input delay by then, measured or not */
 #define QUICK_PICKY_MS  30000  /* quick play turns down distant opponents for this long in the queue */
 #define DECLINE_WAIT_MS 3000   /* a server that doesn't answer a decline: leave and queue again */
-/* Raised whenever a change makes the same inputs play out differently (the game's code, not its data, so the
- * starting state's hash alone can't tell): mixed into that hash, it turns away a player on another version.
+/* Raised whenever a change to the port makes the same inputs play out differently (a change to the decompilation shows
+ * in SharedStartHash): mixed into that hash, it turns away a player on another version.
  * 2: rain and foliage across the widescreen margin (0.1.5). 3: no pausing in a fight (0.1.6). 4: the controllers sampled before
  * every tick, not each field (0.1.6). 5: the opening and story scenes at the rate set (0.1.8). 6: a cut prop's delayed
  * sound and the unused billboard kinds' UVs as on the console, not from the stack (0.1.9). 7: the pause menu, Open World
  * and the running-attack warp fixed (made for 0.1.10, whose release shipped an older decompilation). 8: the decompilation
- * those are in, first shipped in 0.1.12. 11: King of the Hill's own rules (pc_hill.h). */
-#define SIM_REVISION    11
+ * those are in, first shipped in 0.1.12. 11: King of the Hill's own rules (pc_hill.h). 12: locals the original leaves unset are 0
+ * (CMakeLists.txt), for Windows and Linux to play each other. */
+#define SIM_REVISION    12
 #define PUNCH_MS        150
 #define RELAY_AFTER_MS  1500 /* no direct answer by then: through the server */
 #define SETUP_GIVE_UP_MS 20000
@@ -226,11 +228,6 @@ static uint64_t DiscIdentity(void)
             h = (h ^ sector[i]) * 0x100000001B3ull;
         }
     }
-#ifndef _WIN32
-    /* The Linux build is another program (its own compiler and layout), so its states never match the
-     * Windows build's: the server pairs players by this, which keeps the two apart. */
-    h ^= 0x4C696E7578000000ull;
-#endif
     return h;
 }
 
@@ -419,10 +416,19 @@ static int ContinuePreparing(void)
             if (field - O.phaseField >= 60) {
                 O.start = SDL_malloc(SaveStateCapacity());
                 SaveStateSave(O.start);
-                O.startHash = SaveStateHashState(O.start) ^ (SIM_REVISION * 0x9E3779B97F4A7C15ull);
+                O.startHash = SharedStartHash(O.start) ^ (SIM_REVISION * 0x9E3779B97F4A7C15ull);
                 O.preparing = 0;
                 fprintf(stderr, "online: %u ms: the starting state is ready (%d fields, hash %016llx)\n",
                         (unsigned)SDL_GetTicks(), field, (unsigned long long)O.startHash);
+                if (SDL_getenv("DOJO_DUMP_DESYNC")) {
+                    /* for tools/statediff.py, when two players' starting states differ */
+                    FILE *f = fopen("start.bin", "wb");
+                    if (f) {
+                        fwrite(O.start, 1, SaveStateCapacity(), f);
+                        fclose(f);
+                        SaveStatePrintRegions(stderr);
+                    }
+                }
                 BringOfflineBack();
                 return 1;
             }
@@ -1232,7 +1238,7 @@ static void UpdateSetup(void)
             PingNote(note, sizeof(note));
             O.matchId = 0;
             O.state = O.serverless ? AfterMatch() : ONLINE_IDLE;
-            snprintf(text, sizeof(text), "%s's game differs from yours (another version, system or disc). %s",
+            snprintf(text, sizeof(text), "%s's game differs from yours (another version or disc). %s",
                      O.peerName, note);
             Message(text);
             return;
@@ -1524,7 +1530,7 @@ static void RunWatchedField(int quietly)
     if (field % 30 == 0 && field && SDL_getenv("DOJO_HASH_EVERY")) {
         /* the hash the players' netplay logs for the same field: they must agree */
         fprintf(stderr, "watch: match %lu field %lu hash %016llx\n", (unsigned long)O.W.matchId,
-                (unsigned long)field, (unsigned long long)SaveStateHash());
+                (unsigned long)field, (unsigned long long)SharedStateHash(NULL));
     }
     for (tick = 0;; tick++) {
         uint32_t word = pads[(uint32_t)tick < samples ? (uint32_t)tick : samples - 1];

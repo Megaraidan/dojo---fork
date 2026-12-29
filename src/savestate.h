@@ -16,6 +16,9 @@ void SaveStateLoad(const uint8_t *in);
 uint64_t SaveStateHash(void);
 /* The same hash of a saved state. */
 uint64_t SaveStateHashState(const uint8_t *state);
+/* Where the variable at `address`, `size` bytes of the simulation's, is in a saved state (`state` 0: the variable
+ * itself), or 0 when it isn't in the simulation. */
+const uint8_t *SaveStateFind(const uint8_t *state, const void *address, size_t size);
 /* Prints the regions a save state holds, in order, with their addresses (for debugging). */
 void SaveStatePrintRegions(FILE *out);
 /* An emulated stack in the simulation's sections (the translated assembly's, tools/mips2c.py), whose words

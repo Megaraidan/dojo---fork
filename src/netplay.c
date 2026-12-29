@@ -30,6 +30,7 @@
 #include "pc_hill.h"
 #include "netplay.h"
 #include "savestate.h"
+#include "sharedstate.h"
 #include "spu.h"
 
 #define MAGIC          0x504E4242u /* "BBNP" */
@@ -586,7 +587,7 @@ static void Send(void)
         uint32_t settled = N.remoteKnown < N.field ? N.remoteKnown : N.field;
         uint32_t h = settled / HASH_INTERVAL * HASH_INTERVAL;
         if (h > 0 && h > N.lastHashSent && N.stateField[h % RING] == h && N.rollbackFrom > h) {
-            N.hashes[h % RING] = SaveStateHashState(N.states[h % RING]);
+            N.hashes[h % RING] = SharedStateHash(N.states[h % RING]);
             N.hashedField[h % RING] = h;
             N.lastHashSent = h;
             if (SDL_getenv("DOJO_HASH_EVERY")) {

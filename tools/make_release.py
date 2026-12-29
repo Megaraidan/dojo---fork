@@ -12,11 +12,7 @@ dojo-update.json, the manifest the launcher reads from the latest release to upd
 the GitHub release (tag v<version>): a release without dojo-update.json isn't seen by the launchers out there.
 
 recomplauncher.json (RecompLauncher's setup file) is among the repository's files, so it sits beside Dojo.exe in
-both zips. Dojo.exe --prepare / --play are what it runs; the Linux tarball has neither, so it leaves the file out.
-
-Dojo-<version>-linux.tar.gz is for Linux: the same source and decomp/, without Dojo.exe or the toolchain. A
-player runs `python3 launcher.pyw` in it, whose Build tab fetches the Linux toolchain (tools/fetch_toolchain.py)
-the first time. Upload it too.
+both zips. Dojo.exe --prepare / --play are what it runs. The Linux files are tools/make_linux_release.py's.
 
     python tools/make_release.py            (needs PyInstaller: pip install pyinstaller pillow)
 
@@ -31,9 +27,9 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import urllib.request
 import zipfile
+from release_licenses import collect_cmake_notices
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(HERE, "dist")
@@ -47,7 +43,7 @@ built with, unmodified except that parts the build doesn't use were left out. Ea
 | Folder | Software | Licence |
 |---|---|---|
 | `toolchain/llvm-mingw` | llvm-mingw (LLVM, Clang, LLD, mingw-w64) | Apache 2.0 with LLVM exceptions; mingw-w64's licences (see `LICENSE.TXT`) |
-| `toolchain/cmake` | CMake | BSD 3-clause (`doc/cmake-3.31/Copyright.txt`) |
+| `toolchain/cmake` | CMake | BSD 3-clause (`third_party/cmake/Copyright.txt`) |
 | `toolchain/ninja` | Ninja | Apache 2.0 (`COPYING`) |
 | `toolchain/python` | Python (embeddable) | PSF licence (`LICENSE.txt`) |
 | `toolchain/deps/SDL3` | SDL 3 | zlib (`LICENSE.txt`) |
@@ -155,11 +151,17 @@ def add_decomp(dest):
         f.write(commit + "\n")
 
 
+# Files for working on Dojo, not for playing it: the tests, and the shell scripts that check a checkout (a launcher
+# looking for the game's program on Linux takes the first one it can run).
+DEVELOPMENT = ("tests/", "tools/test_", "tools/make_test_manifest.py", "check.sh", "undefined.sh")
+
+
 def repository_files():
-    """The repository's files (tracked or new, not ignored)."""
+    """The repository's files (tracked or new, not ignored) a release holds."""
     out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=HERE,
                          capture_output=True, text=True, check=True).stdout
-    return [line for line in out.splitlines() if line and os.path.isfile(os.path.join(HERE, line))]
+    return [line for line in out.splitlines() if line and not line.startswith(DEVELOPMENT) and
+            os.path.isfile(os.path.join(HERE, line))]
 
 
 def main(launcher=None):
@@ -188,6 +190,8 @@ def main(launcher=None):
     print("copying the toolchain", flush=True)
     shutil.copytree(toolchain, os.path.join(stage, "toolchain"),
                     ignore=shutil.ignore_patterns("_downloads", "__pycache__"))
+    collect_cmake_notices(toolchain, os.path.join(stage, "third_party", "cmake"),
+                          os.path.join(DIST, "_downloads", "licenses"))
     print("adding the game's decompiled source", flush=True)
     add_decomp(os.path.join(stage, "decomp"))
     with open(os.path.join(stage, "THIRD_PARTY.md"), "w", encoding="utf-8") as f:
@@ -211,28 +215,9 @@ def main(launcher=None):
     }
     with open(os.path.join(DIST, "dojo-update.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
-    linux = os.path.join(DIST, "%s-linux.tar.gz" % name)
-    print("packing", linux, flush=True)
-    tar_folder(stage, linux, name + "/", skip=("toolchain", "Dojo.exe", "THIRD_PARTY.md", "recomplauncher.json"))
-    for path in (archive, update, linux):
+    for path in (archive, update):
         print("done: %s (%.0f MB)" % (path, os.path.getsize(path) / 1e6))
-    print("upload both zips, the Linux tarball and dist/dojo-update.json to the release v%s" % ver)
-
-
-def tar_folder(folder, archive, prefix, skip=()):
-    """A tarball for Linux: the scripts executable, everything else plain files, owned by nobody in particular."""
-    def clean(info):
-        info.uid = info.gid = 0
-        info.uname = info.gname = ""
-        if info.isfile():
-            info.mode = 0o755 if info.name.endswith((".pyw", ".py", ".sh")) else 0o644
-        return info
-
-    with tarfile.open(archive, "w:gz", compresslevel=9) as t:
-        for entry in sorted(os.listdir(folder)):
-            if entry in skip:
-                continue
-            t.add(os.path.join(folder, entry), prefix + entry, filter=clean)
+    print("the Linux files come from tools/make_linux_release.py, then tools/assemble_release_manifest.py")
 
 
 def zip_folder(folder, archive, prefix, skip=None):
