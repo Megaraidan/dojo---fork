@@ -39,6 +39,13 @@ class WindowsReleaseIntegrationTest(unittest.TestCase):
             self.assertEqual(strings['FileVersion'], release.version())
             self.assertEqual(strings['ProductVersion'], release.version())
 
+    def test_development_files_are_not_released(self):
+        listed = 'launcher.pyw\ntests/test_x.py\ntools/test_windows_update.py\ntools/make_test_manifest.py\n' \
+                 'undefined.sh\ncheck.sh\ntools/make_release.py\n'
+        with patch.object(release.subprocess, 'run') as run, patch.object(release.os.path, 'isfile', return_value=True):
+            run.return_value.stdout = listed
+            self.assertEqual(release.repository_files(), ['launcher.pyw', 'tools/make_release.py'])
+
     def test_supplied_signed_launcher_is_preserved_and_linux_helpers_remain_packaged(self):
         ver = release.version()
         with tempfile.TemporaryDirectory(prefix='dojo signed ü ') as temp:
@@ -47,7 +54,7 @@ class WindowsReleaseIntegrationTest(unittest.TestCase):
             (root / 'toolchain/TOOLCHAIN_VERSION').write_text('2\n')
             files = ['launcher.pyw', 'dojo_paths.py', 'dojo_update.py', 'dojo_runtime.py', 'recomplauncher.json']
             for name in files:
-                (root / name).write_text('DOJO_VERSION = "%s"\n' % ver if name == 'launcher.pyw' else 'fixture\n')
+                (root / name).write_bytes(b'DOJO_VERSION = "%s"\r\n' % ver.encode() if name == 'launcher.pyw' else b'fixture\r\n')
             supplied = root / 'signed launcher.exe'
             signed_bytes = b'MZ opaque signed-launcher fixture; preserve exact bytes'
             supplied.write_bytes(signed_bytes)
@@ -69,10 +76,18 @@ class WindowsReleaseIntegrationTest(unittest.TestCase):
                     self.assertEqual(archive.read(prefix + 'Dojo.exe'), signed_bytes)
                     for name in files:
                         self.assertIn(prefix + name, archive.namelist())
+                    self.assertNotIn(prefix + 'Dojo.sh', archive.namelist())   # Proton players would get it
             with tarfile.open(root / ('dist/Dojo-%s-linux.tar.gz' % ver)) as archive:
                 names = archive.getnames()
                 self.assertFalse(any(n.endswith('/Dojo.exe') or '/toolchain/' in n for n in names))
                 self.assertTrue(any(n.endswith('/dojo_update.py') for n in names))
+                # What RecompLauncher needs on Linux: its setup file, and a program that runs there.
+                top = 'Dojo-%s/' % ver
+                self.assertIn(top + 'recomplauncher.json', names)
+                start = archive.getmember(top + 'Dojo.sh')
+                self.assertEqual(start.mode, 0o755)
+                self.assertNotIn(b'\r', archive.extractfile(start).read())
+                self.assertNotIn(b'\r', archive.extractfile(top + 'launcher.pyw').read())
             manifest = json.loads((root / 'dist/dojo-update.json').read_text())
             update = root / ('dist/Dojo-%s-update.zip' % ver)
             self.assertEqual(manifest['version'], ver)

@@ -467,6 +467,5 @@ and disposable local update tests are documented in [Linux distribution support]
 The x86_64 launcher bundles Python/Tk and build dependencies; the game remains i686 and is compiled
 locally from your original disc. The existing Linux source tarball remains available.
 
-Core AppImage compilation, gameplay, persistence and sequential updates have been tested on CachyOS;
-the packaging and launcher/update CI checks pass. Steam Deck, broader hardware and original-disc
-multiplayer validation remain open. See the [validation record](docs/validation-results.md) for exact limits.
+Compiling, playing, keeping saves and updating have been tested on CachyOS. The Steam Deck and other
+hardware haven't been tried yet.

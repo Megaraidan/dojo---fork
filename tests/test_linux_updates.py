@@ -23,6 +23,9 @@ def image_bytes(payload=b'content'):
     return bytes(header) + payload
 
 
+LOCAL = 'http://127.0.0.1:8080/dojo-update.json'
+
+
 def package(data):
     return {'format': 'appimage', 'toolchain': 'linux-test', 'url': 'http://127.0.0.1:8080/Dojo.AppImage',
             'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
@@ -47,40 +50,52 @@ class UpdateTest(unittest.TestCase):
         m = {'version': '1.0.0', 'toolchain': '2', 'update': {'url': 'windows-update'}, 'full': {'url': 'windows-full'}}
         self.assertEqual(update.select_package(m, windows=True, appimage=False, toolchain='2'), m['update'])
         self.assertEqual(update.select_package(m, windows=True, appimage=False, toolchain='1'), m['full'])
-        self.assertIsNone(update.select_package(m, windows=False, appimage=True))
+        self.assertIsNone(update.select_package(m, windows=False, appimage=True, manifest_url=LOCAL))
         m['linux'] = {'x86_64': package(image_bytes())}
-        self.assertEqual(update.select_package(m, windows=False, appimage=True), m['linux']['x86_64'])
+        self.assertEqual(update.select_package(m, windows=False, appimage=True, manifest_url=LOCAL), m['linux']['x86_64'])
         self.assertIsNone(update.select_package(m, windows=False, appimage=False))
         m['linux']['x86_64']['size'] = 0
         with self.assertRaises(ValueError):
-            update.select_package(m, windows=False, appimage=True)
+            update.select_package(m, windows=False, appimage=True, manifest_url=LOCAL)
 
     def test_download_verifies_and_publishes_executable(self):
         data = image_bytes()
         dest = self.cache / 'new.AppImage'
         with patch('urllib.request.urlopen', return_value=Response(data)):
-            update.download(package(data), dest)
+            update.download(package(data), dest, manifest_url=LOCAL)
         self.assertEqual(dest.read_bytes(), data)
         self.assertTrue(dest.stat().st_mode & 0o111)
         self.assertEqual(list(self.cache.iterdir()), [dest])
+
+    def test_plain_http_only_from_a_local_test_server(self):
+        def pick(url, manifest_url):
+            m = {'linux': {'x86_64': dict(package(image_bytes()), url=url)}}
+            return update.select_package(m, windows=False, appimage=True, manifest_url=manifest_url)
+        real = 'https://github.com/tisquantum/dojo/releases/latest/download/dojo-update.json'
+        self.assertTrue(pick('https://github.com/x.AppImage', real))
+        self.assertTrue(pick('http://127.0.0.1:8080/x.AppImage', LOCAL))
+        for url, manifest_url in (('http://github.com/x.AppImage', real), ('http://127.0.0.1/x.AppImage', real),
+                                  ('http://github.com/x.AppImage', LOCAL), ('file:///x.AppImage', LOCAL)):
+            with self.subTest(url=url, manifest_url=manifest_url), self.assertRaises(ValueError):
+                pick(url, manifest_url)
 
     def test_corrupt_truncated_oversized_and_non_appimage_rejected(self):
         good = image_bytes()
         for bad in (good + b'extra', good[:-1], good[:-1] + b'x', b'zip file'):
             with self.subTest(bad=bad[-10:]), patch('urllib.request.urlopen', return_value=Response(bad)):
                 with self.assertRaises(ValueError):
-                    update.download(package(good), self.cache / 'new.AppImage')
+                    update.download(package(good), self.cache / 'new.AppImage', manifest_url=LOCAL)
             self.assertEqual(list(self.cache.iterdir()), [])
         with patch('urllib.request.urlopen', return_value=Response(b'not ELF')):
             with self.assertRaises(ValueError):
-                update.download(package(b'not ELF'), self.cache / 'new.AppImage')
+                update.download(package(b'not ELF'), self.cache / 'new.AppImage', manifest_url=LOCAL)
 
     def test_network_errors_and_disk_full_leave_original(self):
         old = self.target.read_bytes()
         for error in (OSError('interrupted connection'), OSError(28, 'No space left on device')):
             with patch('urllib.request.urlopen', side_effect=error):
                 with self.assertRaises(OSError):
-                    update.download(package(image_bytes()), self.cache / 'new.AppImage')
+                    update.download(package(image_bytes()), self.cache / 'new.AppImage', manifest_url=LOCAL)
             self.assertEqual(self.target.read_bytes(), old)
             self.assertEqual(list(self.cache.iterdir()), [])
 

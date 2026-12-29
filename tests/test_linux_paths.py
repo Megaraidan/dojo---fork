@@ -38,6 +38,28 @@ class PathsTest(unittest.TestCase):
         self.assertEqual(p.ini, self.resources / 'build/dojo.ini')
         self.assertEqual(p.toolchain, self.resources / 'toolchain')
 
+    def test_recomplauncher_keeps_everything_in_the_game_folder(self):
+        # As it unpacks an AppImage: AppRun's folder is the game's, and APPIMAGE isn't set.
+        install = self.root / 'install'
+        resources = install / 'usr/share/dojo'
+        resources.mkdir(parents=True)
+        p = AppPaths(resources, home=self.root / 'home', env={
+            'RECOMPLAUNCHER': '1', 'APPDIR': str(install), 'RECOMPLAUNCHER_DATA': str(install / 'recompdata')})
+        p.initialize()
+        self.assertTrue(p.portable)
+        self.assertEqual(p.source, resources)
+        self.assertEqual(p.build, install / 'build')
+        self.assertEqual(p.ini, install / 'build/dojo.ini')
+        self.assertEqual(p.saves, install / 'saves')
+        self.assertEqual(p.launcher_json, install / 'launcher.json')
+        self.assertFalse((self.root / 'home').exists())
+        self.assertEqual(p.game_env({})['DOJO_CONFIG_FILE'], str(p.ini))
+
+    def test_recomplauncher_tarball_ignores_an_appdir_that_is_not_its_own(self):
+        p = self.paths(RECOMPLAUNCHER='1', APPDIR=str(self.root / 'another program'))
+        self.assertEqual(p.data, self.resources)
+        self.assertEqual(p.build, self.resources / 'build')
+
     def test_migration_is_non_destructive(self):
         (self.resources / 'saves/bu00').mkdir(parents=True)
         (self.resources / 'saves/bu00/save').write_bytes(b'precious')

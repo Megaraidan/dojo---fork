@@ -26,7 +26,14 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def select_package(manifest, *, windows, appimage, toolchain=None):
+LOOPBACK = ('127.0.0.1', 'localhost', '::1')
+
+
+def loopback(url):
+    return urllib.parse.urlparse(url or '').hostname in LOOPBACK
+
+
+def select_package(manifest, *, windows, appimage, toolchain=None, manifest_url=None):
     if windows:
         return manifest['update'] if manifest.get('toolchain') == toolchain else manifest['full']
     if not appimage:
@@ -38,8 +45,11 @@ def select_package(manifest, *, windows, appimage, toolchain=None):
         raise ValueError('The Linux update manifest has an invalid size')
     if not re.fullmatch('[a-fA-F0-9]{64}', package.get('sha256', '')):
         raise ValueError('The Linux update manifest has an invalid SHA-256')
-    if urllib.parse.urlparse(package.get('url', '')).scheme not in ('https', 'http'):
-        raise ValueError('The Linux update URL must use HTTP or HTTPS')
+    url = package.get('url', '')
+    scheme = urllib.parse.urlparse(url).scheme
+    # Plain HTTP only from a test server on this machine, named by a manifest that came from it too.
+    if scheme != 'https' and not (scheme == 'http' and loopback(url) and loopback(manifest_url)):
+        raise ValueError('The Linux update URL must use HTTPS')
     return package
 
 
@@ -56,17 +66,19 @@ def download(package, destination, progress=lambda done, total: None, manifest_u
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # A local test manifest cannot accidentally redirect the test to production artifacts.
-    if manifest_url and urllib.parse.urlparse(manifest_url).hostname in ('127.0.0.1', 'localhost', '::1'):
-        if urllib.parse.urlparse(package['url']).hostname not in ('127.0.0.1', 'localhost', '::1'):
+    if loopback(manifest_url):
+        if not loopback(package['url']):
             raise ValueError('A local test manifest must use local artifact URLs')
     fd, part = tempfile.mkstemp(prefix='.download-', dir=destination.parent)
     try:
         digest = hashlib.sha256()
         done = 0
         with os.fdopen(fd, 'wb') as out, urllib.request.urlopen(package['url'], timeout=30) as response:
-            if manifest_url and urllib.parse.urlparse(manifest_url).hostname in ('127.0.0.1', 'localhost', '::1'):
-                if urllib.parse.urlparse(response.url).hostname not in ('127.0.0.1', 'localhost', '::1'):
+            if loopback(manifest_url):
+                if not loopback(response.url):
                     raise ValueError('Local update redirected outside the test server')
+            elif urllib.parse.urlparse(response.url).scheme != 'https':
+                raise ValueError('The update was redirected away from HTTPS')
             while True:
                 chunk = response.read(1 << 18)
                 if not chunk:
@@ -111,6 +123,10 @@ def sync_dir(path):
         os.close(fd)
 
 
+def transaction_path(target, cache):
+    return Path(cache) / ('transaction-' + hashlib.sha256(str(target).encode()).hexdigest() + '.json')
+
+
 def stage_replacement(verified, target, cache, expected):
     """Make the final staging file on the installation filesystem before closing the GUI."""
     target = Path(target).absolute()
@@ -140,7 +156,7 @@ def stage_replacement(verified, target, cache, expected):
                'ack': str(stage / 'started'), 'token': uuid.uuid4().hex,
                'original': [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns],
                'manifest': expected, 'state': 'staged'}
-        job_path = Path(cache) / ('transaction-' + hashlib.sha256(str(target).encode()).hexdigest() + '.json')
+        job_path = transaction_path(target, cache)
         if job_path.exists():
             old = json.loads(job_path.read_text())
             if old['state'] not in ('accepted', 'rolled-back', 'failed'):
@@ -154,7 +170,7 @@ def stage_replacement(verified, target, cache, expected):
 
 def acknowledge(target, cache):
     """Called only after the new Tk launcher has initialized and reached the event loop."""
-    job_path = Path(cache) / ('transaction-' + hashlib.sha256(str(Path(target).resolve()).encode()).hexdigest() + '.json')
+    job_path = transaction_path(Path(target).resolve(), cache)
     if not job_path.exists():
         return
     job = json.loads(job_path.read_text())
@@ -269,13 +285,14 @@ def run_transaction(job_path, *, relaunch=True, timeout=45):
         job.update(state='rolled-back' if replaced else 'failed', error=str(e))
         atomic_json(job_path, job)
         if replaced and relaunch:
-            subprocess.Popen([str(target)], env=dict(clean_environment(), DOJO_UPDATE_ROLLBACK='1'), start_new_session=True)
+            subprocess.Popen([str(target)], env=dict(clean_environment(), DOJO_UPDATE_ROLLBACK='1'),
+                             start_new_session=True)
         raise
 
 
 def recover(target, cache):
     """Recover a journal left by power loss before doing another update."""
-    job_path = Path(cache) / ('transaction-' + hashlib.sha256(str(Path(target).resolve()).encode()).hexdigest() + '.json')
+    job_path = transaction_path(Path(target).resolve(), cache)
     if not job_path.exists():
         return None
     job = json.loads(job_path.read_text())

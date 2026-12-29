@@ -36,14 +36,15 @@ class Activity:
 
 
 def preflight(paths):
-    if not paths.appimage:
-        return
     probe = paths.toolchain / 'probe-i686'
+    if paths.windows or not probe.is_file():
+        return   # only the packaged toolchain has it
     try:
         result = subprocess.run([str(probe)], env=paths.game_env(), capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired as e:
         raise OSError("The 32-bit dependency check timed out. Please try again.") from e
     except OSError as e:
-        raise OSError('Cannot execute the 32-bit game. Enable i686 execution and install the host 32-bit glibc loader. ' + str(e)) from e
+        raise OSError('Cannot execute the 32-bit game. Enable i686 execution and install the host 32-bit glibc '
+                      'loader. ' + str(e)) from e
     if result.returncode:
         raise OSError(result.stderr.strip() + '\nSee docs/linux-distribution.md for multilib display dependencies.')

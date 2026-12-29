@@ -25,7 +25,9 @@ Dojo.exe is code-signed (SignPath, see README, "Code signing"): the Sign launche
 """
 
 import hashlib
+import io
 import json
+import time
 import os
 import re
 import shutil
@@ -156,11 +158,18 @@ def add_decomp(dest):
         f.write(commit + "\n")
 
 
+# Files for working on Dojo, not for playing it: the tests, and the shell scripts that check a checkout (a launcher
+# looking for the game's program on Linux takes the first one it can run).
+DEVELOPMENT = ("tests/", "tools/test_", "tools/make_test_manifest.py", "check.sh", "undefined.sh")
+TEXT = (".c", ".h", ".py", ".pyw", ".sh", ".json", ".txt", ".md", ".ld", ".vert", ".frag", ".cmake")
+
+
 def repository_files():
-    """The repository's files (tracked or new, not ignored)."""
+    """The repository's files (tracked or new, not ignored) a release holds."""
     out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=HERE,
                          capture_output=True, text=True, check=True).stdout
-    return [line for line in out.splitlines() if line and os.path.isfile(os.path.join(HERE, line))]
+    return [line for line in out.splitlines() if line and not line.startswith(DEVELOPMENT) and
+            os.path.isfile(os.path.join(HERE, line))]
 
 
 def main(launcher=None):
@@ -216,14 +225,24 @@ def main(launcher=None):
         json.dump(manifest, f, indent=2)
     linux = os.path.join(DIST, "%s-linux.tar.gz" % name)
     print("packing", linux, flush=True)
-    tar_folder(stage, linux, name + "/", skip=("toolchain", "Dojo.exe", "THIRD_PARTY.md", "recomplauncher.json"))
+    tar_folder(stage, linux, name + "/", skip=("toolchain", "Dojo.exe", "THIRD_PARTY.md"),
+               extra={"Dojo.sh": LINUX_START})
     for path in (archive, update, linux):
         print("done: %s (%.0f MB)" % (path, os.path.getsize(path) / 1e6))
     print("upload both zips, the Linux tarball and dist/dojo-update.json to the release v%s" % ver)
 
 
-def tar_folder(folder, archive, prefix, skip=()):
-    """A tarball for Linux: the scripts executable, everything else plain files, owned by nobody in particular."""
+# The Linux tarball's program, and the one recomplauncher.json names for it.
+LINUX_START = """#!/bin/sh
+# Opens Dojo's launcher, or does what recomplauncher.json asks of it (--prepare, --play).
+cd -- "$(dirname -- "$0")" || exit 1
+exec python3 launcher.pyw "$@"
+"""
+
+
+def tar_folder(folder, archive, prefix, skip=(), extra=None):
+    """A tarball for Linux: the scripts executable and with Linux line endings (a Windows checkout may have its
+    own), everything else plain files, owned by nobody in particular. `extra`: name -> text of files to add."""
     def clean(info):
         info.uid = info.gid = 0
         info.uname = info.gname = ""
@@ -231,11 +250,28 @@ def tar_folder(folder, archive, prefix, skip=()):
             info.mode = 0o755 if info.name.endswith((".pyw", ".py", ".sh")) else 0o644
         return info
 
+    def add_bytes(t, name, data):
+        info = tarfile.TarInfo(name)
+        info.size, info.mtime = len(data), int(time.time())
+        t.addfile(clean(info), io.BytesIO(data))
+
+    def add(t, path, name):
+        if os.path.isdir(path):
+            for entry in sorted(os.listdir(path)):
+                add(t, os.path.join(path, entry), name + "/" + entry)
+        elif name.endswith(TEXT):
+            with open(path, "rb") as f:
+                add_bytes(t, name, f.read().replace(b"\r\n", b"\n"))
+        else:
+            t.add(path, name, filter=clean)
+
     with tarfile.open(archive, "w:gz", compresslevel=9) as t:
         for entry in sorted(os.listdir(folder)):
             if entry in skip:
                 continue
-            t.add(os.path.join(folder, entry), prefix + entry, filter=clean)
+            add(t, os.path.join(folder, entry), prefix + entry)
+        for entry, text in (extra or {}).items():
+            add_bytes(t, prefix + entry, text.encode("utf-8"))
 
 
 def zip_folder(folder, archive, prefix, skip=None):

@@ -2,9 +2,11 @@
 
 In a release it is Dojo.exe beside the source, the game's decompiled source (decomp/) and the bundled toolchain
 (toolchain/); in a checkout, run `python launcher.pyw` after `python tools/fetch_toolchain.py` (Play downloads
-the decompiled source there). It builds the game with the bundled tools and starts it. Windows keeps launcher.json and saves beside the launcher, and settings in build/dojo.ini.
-Linux uses XDG configuration, data and cache directories (dojo_paths.py); the game is started in the data
-directory and receives an explicit settings path. AppImage resources are copied into stable build workspaces.
+the decompiled source there). It builds the game with the bundled tools and starts it. On Windows it keeps its own
+choices in launcher.json, writes the game's options to build/dojo.ini (the file the in-game options menu, F1,
+changes too), and runs the game in this folder, so the memory-card saves live in saves/ here. Linux uses the XDG
+configuration, data and cache folders instead (dojo_paths.py), and an AppImage is copied into a build workspace;
+installed by RecompLauncher, both systems keep everything in the game's own folder.
 
 A release keeps itself up to date: when it opens it reads the latest release's dojo-update.json on GitHub, and
 when that names a newer version it downloads it, checks it, and (after the launcher and the game have closed)
@@ -24,8 +26,12 @@ import tempfile
 import threading
 import urllib.request
 import zipfile
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+except ImportError:   # some Linux distributions package it apart; only the window needs it (headless() doesn't)
+    tk = None
 
 from dojo_paths import AppPaths
 from dojo_runtime import Activity, preflight
@@ -33,8 +39,9 @@ import dojo_update
 
 DOJO_VERSION = "0.1.16"
 
-# Windows retains its portable directory layout; Linux keeps user data outside resources.
-WINDOWS = sys.platform == "win32"
+WINDOWS = sys.platform == "win32"   # else Linux: run as `python3 launcher.pyw`, the toolchain fetched by it
+# Windows keeps everything in the folder of Dojo.exe (in a checkout, of this file); Linux keeps the player's files
+# outside the program's.
 PATHS = AppPaths(os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)),
                  windows=WINDOWS)
 PATHS.initialize()
@@ -398,7 +405,7 @@ class Gamepads:
         if not WINDOWS:
             path = str(PATHS.resources / "toolchain/deps/SDL3/x86_64-linux-gnu/lib/libSDL3.so.0")
             if not os.path.isfile(path):
-                path = "libSDL3.so.0"
+                path = "libSDL3.so.0"   # the system's own (64-bit), if it has one
         try:
             import ctypes
             sdl = ctypes.CDLL(path)
@@ -730,14 +737,29 @@ def select_build(disc, build_type="Release", decomp=None):
     EXE = os.path.join(BUILD_DIR, "dojo" + EXE_SUFFIX)
 
 
+def built_mark():
+    """The file a finished build leaves, the same on both systems: recomplauncher.json's `done` names it."""
+    return os.path.join(BUILD_DIR, "built.txt")
+
+
 def build_ready():
-    return os.path.isfile(EXE) and (not PATHS.appimage or os.path.isfile(os.path.join(BUILD_DIR, ".dojo-built")))
+    return os.path.isfile(EXE) and (not PATHS.appimage or os.path.isfile(built_mark()))
 
 
 def mark_built():
-    if PATHS.appimage:
-        with open(os.path.join(BUILD_DIR, ".dojo-built"), "w", encoding="utf-8") as f:
-            f.write("complete\n")
+    with open(built_mark(), "w", encoding="utf-8") as f:
+        f.write("Dojo %s\n" % DOJO_VERSION)
+
+
+def unmark_built():
+    if os.path.isfile(built_mark()):
+        os.remove(built_mark())
+
+
+def select_update(manifest):
+    """The package of a release's manifest this copy installs, or None."""
+    return dojo_update.select_package(manifest, windows=WINDOWS, appimage=PATHS.appimage,
+                                      toolchain=toolchain_version(), manifest_url=UPDATE_MANIFEST)
 
 
 def cmake_configure(build_type, decomp, disc):
@@ -748,7 +770,8 @@ def cmake_configure(build_type, decomp, disc):
                  "-DDOJO_DISC=" + os.path.abspath(disc),
                  "-DDOJO_TOOLCHAIN=" + TOOLCHAIN]
     if not WINDOWS:
-        configure.append("-DPython3_EXECUTABLE=" + (str(PATHS.toolchain / "python/bin/python3") if PATHS.appimage else sys.executable))
+        python = str(PATHS.toolchain / "python/bin/python3") if PATHS.appimage else sys.executable
+        configure.append("-DPython3_EXECUTABLE=" + python)
     cache = os.path.join(BUILD_DIR, "CMakeCache.txt")
     if os.path.isfile(cache):
         # A cache from before the bundled toolchain, from a configure that failed to find the compiler
@@ -816,6 +839,20 @@ def headless_disc(path):
     return disc
 
 
+def fetch_tools():
+    """Fetches the build tools for a Linux tarball, which comes without them (the AppImage brings its own)."""
+    print("progress 0.01 Downloading the build tools")
+    process = subprocess.Popen([sys.executable, "-u", os.path.join(PORT_DIR, "tools", "fetch_toolchain.py"), TOOLCHAIN],
+                               cwd=PORT_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               errors="replace")
+    for line in process.stdout:
+        print(line.rstrip())
+    if process.wait() != 0:
+        print("The build tools couldn't be downloaded (see above). Check the internet connection and try again.")
+        return False
+    return True
+
+
 def prepare(path):
     """Builds the game from the decompilation and the disc, as the Build tab does."""
     disc = headless_disc(path)
@@ -824,6 +861,7 @@ def prepare(path):
     config = read_config()
     select_build(disc, "Release", PATHS.decomp_path(config.get("decomp")))
     if build_ready() and (PATHS.appimage or config.get("built_version") == DOJO_VERSION):
+        mark_built()
         print("progress 1 Already built")
         return 0
     decomp = PATHS.decomp_path(config.get("decomp"))
@@ -831,17 +869,20 @@ def prepare(path):
             os.path.isfile(os.path.join(decomp, "include", "substep.h"))):
         print("The game's source isn't in %s. Download Dojo again, keeping the whole folder together." % decomp)
         return 1
+    if not toolchain_version() and not WINDOWS and not PATHS.bundled and not fetch_tools():
+        return 1
     if not toolchain_version():
         print("The build tools (the toolchain folder) are missing. Download Dojo again, keeping the whole folder "
               "together.")
         return 1
     write_config(built_version="", disc=os.path.abspath(path))   # until it has finished, it isn't built
+    unmark_built()
     env = build_env()
     print("progress 0.02 Setting up the build")
     for step, (command, low, high) in enumerate([(cmake_configure("Release", decomp, disc), 0.02, 0.05),
                                                  ([CMAKE, "--build", BUILD_DIR], 0.05, 1.0)]):
         process = ACTIVITY.spawn(command, cwd=PORT_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   text=True, errors="replace", creationflags=NO_WINDOW)
+                                 text=True, errors="replace", creationflags=NO_WINDOW)
         tail = []
         for line in process.stdout:
             line = line.rstrip()
@@ -879,10 +920,13 @@ def play(path):
         print("The game hasn't been built yet. Set it up first.")
         return 1
     with open(GAME_LOG, "w", encoding="utf-8", errors="replace") as log:
-        preflight(PATHS)
         try:
+            preflight(PATHS)
             return ACTIVITY.spawn([EXE, os.path.abspath(disc)], cwd=GAME_CWD, env=PATHS.game_env(), stdout=log,
                                   stderr=subprocess.STDOUT, creationflags=NO_WINDOW).wait()
+        except OSError as e:
+            print("The game couldn't start: %s" % e)
+            return 1
         finally:
             ACTIVITY.release()
 
@@ -940,15 +984,17 @@ class Launcher:
         self.update = None            # the newer release's manifest
         self.update_state = None      # None, "downloading", "ready" (staged in update.new) or "failed"
         self.update_wanted = False    # install as soon as it's staged and nothing is running
+        # The last install failed: don't install by itself again.
         self.update_blocked = bool(os.environ.get("DOJO_UPDATE_ROLLBACK"))
         if PATHS.appimage:
             try:
-                job_path = PATHS.updates / ("transaction-" + hashlib.sha256(str(PATHS.appimage.resolve()).encode()).hexdigest() + ".json")
+                target = hashlib.sha256(str(PATHS.appimage.resolve()).encode()).hexdigest()
+                job_path = PATHS.updates / ("transaction-" + target + ".json")
                 job = json.loads(job_path.read_text()) if job_path.exists() else None
                 if job and job.get("state") in ("failed", "rolled-back"):
                     self.update_blocked = True
             except (OSError, ValueError):
-                self.update_blocked = True   # the last install failed: don't install by itself again
+                self.update_blocked = True
         self.banner = ttk.Frame(root, style="Banner.TFrame", padding=(12, 6))
         self.banner_text = ttk.Label(self.banner, text="", style="Banner.TLabel")
         self.banner_text.pack(side="left")
@@ -986,8 +1032,8 @@ class Launcher:
     # -- the launcher's own settings --
 
     def load_config(self):
-        config = {"disc": "", "decomp": "", "build_type": "Release", "build_first": not bool(PATHS.appimage), "auto_update": True,
-                  "built_version": ""}
+        config = {"disc": "", "decomp": "", "build_type": "Release", "build_first": not PATHS.appimage,
+                  "auto_update": True, "built_version": ""}
         try:
             with open(LAUNCHER_JSON, encoding="utf-8") as f:
                 saved = json.load(f)
@@ -1478,8 +1524,8 @@ class Launcher:
         if self.busy:
             return
         python = sys.executable.replace("pythonw.exe", "python.exe")
-        self.run_steps([[python, "-u", os.path.join(PORT_DIR, "tools", "fetch_toolchain.py"), TOOLCHAIN]], "Toolchain ready.",
-                       after=self.check_tools)
+        self.run_steps([[python, "-u", os.path.join(PORT_DIR, "tools", "fetch_toolchain.py"), TOOLCHAIN]],
+                       "Toolchain ready.", after=self.check_tools)
 
     def copy(self, text):
         self.root.clipboard_clear()
@@ -1536,8 +1582,8 @@ class Launcher:
                 self.events.put(("log", "> " + " ".join('"%s"' % a if " " in a else a for a in step) + "\n"))
                 try:
                     process = ACTIVITY.spawn(step, cwd=PORT_DIR, env=env, stdout=subprocess.PIPE,
-                                               stderr=subprocess.STDOUT, text=True, errors="replace",
-                                               creationflags=NO_WINDOW)
+                                             stderr=subprocess.STDOUT, text=True, errors="replace",
+                                             creationflags=NO_WINDOW)
                 except OSError as e:
                     self.events.put(("build-done", (False, str(e), then_play)))
                     return
@@ -1968,7 +2014,7 @@ class Launcher:
             try:
                 with urllib.request.urlopen(UPDATE_MANIFEST, timeout=15) as response:
                     manifest = json.loads(response.read().decode("utf-8"))
-                package = dojo_update.select_package(manifest, windows=WINDOWS, appimage=PATHS.appimage, toolchain=toolchain_version())
+                package = select_update(manifest)
                 if package and version_key(manifest["version"]) > version_key(DOJO_VERSION):
                     self.events.put(("update-found", manifest))
             except Exception:   # offline, or no manifest yet: no update, and nothing to tell the player
@@ -1996,7 +2042,7 @@ class Launcher:
         """Fetches the update (the whole release when the toolchain changed), checks it and unpacks it to
         update.new."""
         manifest = self.update
-        package = dojo_update.select_package(manifest, windows=WINDOWS, appimage=PATHS.appimage, toolchain=toolchain_version())
+        package = select_update(manifest)
         if package is None:
             return
         self.update_state = "downloading"
@@ -2055,7 +2101,7 @@ class Launcher:
         if PATHS.appimage:
             verified = PATHS.updates / "Dojo.AppImage"
             try:
-                package = dojo_update.select_package(self.update, windows=False, appimage=True)
+                package = select_update(self.update)
                 job = dojo_update.stage_replacement(verified, PATHS.appimage, PATHS.updates, package)
                 # The old mount may disappear: the interpreter and helper must both live in persistent storage.
                 helper = Path(json.loads(job.read_text())["fresh"]).parent / "update-worker.py"
@@ -2132,7 +2178,8 @@ class Launcher:
             return
         select_build(self.disc_bin(), self.build_type.get(), self.decomp_var.get().strip().strip('"'))
         # An updated launcher rebuilds the game once, from its version's source, whatever the checkbox says.
-        if self.build_first_var.get() or not build_ready() or (not PATHS.appimage and self.config["built_version"] != DOJO_VERSION):
+        if self.build_first_var.get() or not build_ready() or \
+                (not PATHS.appimage and self.config["built_version"] != DOJO_VERSION):
             if self.decomp_ok() and toolchain_version():
                 self.build(then_play=True)
                 return
@@ -2155,8 +2202,9 @@ class Launcher:
         try:
             preflight(PATHS)
             with open(GAME_LOG, "w", encoding="utf-8", errors="replace") as log:
-                self.game = ACTIVITY.spawn([EXE, os.path.abspath(self.disc_bin())], cwd=GAME_CWD, env=PATHS.game_env(), stdout=log,
-                                           stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+                self.game = ACTIVITY.spawn([EXE, os.path.abspath(self.disc_bin())], cwd=GAME_CWD,
+                                           env=PATHS.game_env(), stdout=log, stderr=subprocess.STDOUT,
+                                           creationflags=NO_WINDOW)
         except OSError as e:
             ACTIVITY.release()
             messagebox.showerror("Dojo", "Couldn't start the game: %s" % e)
@@ -2299,6 +2347,9 @@ def main():
     code = headless(sys.argv[1:])
     if code is not None:
         sys.exit(code)
+    if tk is None:
+        sys.exit("Dojo's window needs Python's Tk: install your distribution's package for it (python3-tk on Debian "
+                 "and Ubuntu, tk on Arch, python3-tkinter on Fedora), or use the AppImage, which brings its own.")
     try:
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)   # sharp text on high-DPI screens

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 
@@ -15,6 +16,12 @@ class AppPaths:
         self.home = Path(home or Path.home())
         # APPIMAGE is the runtime's original file, never APPDIR or /proc/self/exe.
         self.appimage = Path(self.env['APPIMAGE']).absolute() if not windows and self.env.get('APPIMAGE') else None
+        # The packaged program, whether mounted as an AppImage or unpacked from one, brings its own toolchain.
+        self.bundled = not windows and (self.resources / 'toolchain/python/bin/python3').is_file()
+        # RecompLauncher unpacks the AppImage into the game's folder (APPIMAGE isn't set) and keeps, backs up and
+        # removes that folder alone, so there everything stays in it, laid out as on Windows: one
+        # recomplauncher.json names the files on both.
+        self.portable = not windows and self.appimage is None and bool(self.env.get('RECOMPLAUNCHER'))
         self.config = self.resources if windows else self.xdg('XDG_CONFIG_HOME', '.config') / 'dojo'
         self.data = self.resources if windows else self.xdg('XDG_DATA_HOME', '.local/share') / 'dojo'
         self.cache = self.resources if windows else self.xdg('XDG_CACHE_HOME', '.cache') / 'dojo'
@@ -27,6 +34,16 @@ class AppPaths:
         self.toolchain = self.resources / 'toolchain'
         self.decomp = self.resources / 'decomp'
         self.build = self.resources / 'build'
+        if self.portable:
+            appdir = Path(self.env.get('APPDIR') or self.resources).absolute()
+            home = appdir if self.resources.is_relative_to(appdir) else self.resources
+            self.config = self.data = self.logs = home
+            self.cache = Path(self.env.get('RECOMPLAUNCHER_DATA') or home / 'recompdata') / 'cache'
+            self.updates = self.cache / 'updates'
+            self.launcher_json = home / 'launcher.json'
+            self.build = home / 'build'
+            self.ini = self.build / 'dojo.ini'
+            self.saves = home / 'saves'
 
     def xdg(self, name, default):
         value = self.env.get(name, '')
@@ -39,15 +56,18 @@ class AppPaths:
         for folder in (self.config, self.data, self.logs, self.updates,
                        self.cache / 'downloads', self.cache / 'builds', self.cache / 'workspaces'):
             folder.mkdir(parents=True, exist_ok=True)
+        if self.portable:
+            return
         self.migrate(self.resources)
         if self.appimage:
             self.migrate(self.appimage.parent)
             # Package contents determine workspace identity; changing a mount point does not.
             self.source_key = source_digest(self.resources)
             self.source = self.cache / 'workspaces' / self.source_key
-            materialize(self.resources, self.source, ('CMakeLists.txt', 'linux.ld', 'src', 'sdk', 'shaders', 'tools', 'decomp'))
+            materialize(self.resources, self.source,
+                        ('CMakeLists.txt', 'linux.ld', 'src', 'sdk', 'shaders', 'tools', 'decomp'))
             stamp = (self.toolchain / 'TOOLCHAIN_VERSION').read_text().strip()
-            if not stamp or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._' for c in stamp):
+            if not re.fullmatch(r'[A-Za-z0-9._-]+', stamp):
                 raise ValueError('Invalid packaged toolchain version')
             cached = self.data / 'toolchains' / stamp
             materialize(self.toolchain, cached, None)
@@ -117,12 +137,14 @@ class AppPaths:
 def source_digest(root):
     digest = hashlib.sha256()
     for name in sorted(os.listdir(root)):
-        if name.startswith('.') or name in ('__pycache__', 'build', 'dist', 'toolchain', 'toolchain-appimage', 'game_files'):
+        if name.startswith('.') or name in ('__pycache__', 'build', 'dist', 'toolchain', 'toolchain-appimage',
+                                            'game_files'):
             continue
         path = root / name
         paths = sorted(path.rglob('*')) if path.is_dir() else [path]
         for file in paths:
-            if file.is_file() and not any(p in ('__pycache__', 'game_files', 'saves', '.git') for p in file.relative_to(root).parts) and file.suffix not in ('.pyc', '.bin', '.iso', '.cue'):
+            skipped = any(p in ('__pycache__', 'game_files', 'saves', '.git') for p in file.relative_to(root).parts)
+            if file.is_file() and not skipped and file.suffix not in ('.pyc', '.bin', '.iso', '.cue'):
                 digest.update(str(file.relative_to(root)).encode('utf-8'))
                 digest.update(file.read_bytes())
     return digest.hexdigest()
@@ -140,7 +162,8 @@ def materialize(source, target, names):
                 continue
             src, dest = source / name, stage / name
             if src.is_dir():
-                shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns('game_files', 'saves', 'replays', '__pycache__', '.git', 'build'))
+                shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns(
+                    'game_files', 'saves', 'replays', '__pycache__', '.git', 'build'))
             else:
                 shutil.copy2(src, dest)
         try:

@@ -49,6 +49,8 @@ def main():
     (appdir / '.DirIcon').symlink_to('dojo.png')
     for name in ('AppRun', 'dojo.desktop'):
         shutil.copy2(root / 'packaging/linux' / name, appdir / name)
+    # RecompLauncher reads it from the AppImage's top folder, then runs the unpacked AppRun.
+    shutil.copy2(root / 'recomplauncher.json', appdir / 'recomplauncher.json')
     (appdir / 'AppRun').chmod(0o755)
     icons = appdir / 'usr/share/icons/hicolor/256x256/apps'
     icons.mkdir(parents=True)
