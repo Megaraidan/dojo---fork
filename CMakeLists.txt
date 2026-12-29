@@ -222,11 +222,36 @@ foreach(shader draw.vert draw.frag quad.vert paint.frag downsample.frag present.
 endforeach()
 add_custom_target(shaders DEPENDS ${SHADER_HEADERS})
 
+# The OpenGL renderer (src/gl_renderer.c) uses the same shader sources, rewritten for OpenGL and
+# embedded as string literals (tools/embed_shader.cmake): gl_<name>.h holding glsl_<name>.
+set(GL_SHADER_HEADERS)
+foreach(shader draw.vert draw.frag quad.vert paint.frag downsample.frag present.frag overlay.frag)
+    string(REPLACE "." "_" shader_name ${shader})
+    set(gl_shader_header ${GENERATED_DIR}/shaders/gl/gl_${shader_name}.h)
+    add_custom_command(OUTPUT ${gl_shader_header}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}/shaders/gl
+        COMMAND ${CMAKE_COMMAND} -DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
+                -DOUTPUT_FILE=${gl_shader_header} -DSYMBOL=glsl_${shader_name}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_shader.cmake
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_shader.cmake
+        COMMENT "Embedding the ${shader} shader for OpenGL")
+    list(APPEND GL_SHADER_HEADERS ${gl_shader_header})
+endforeach()
+add_custom_target(gl_shaders DEPENDS ${GL_SHADER_HEADERS})
+
 file(GLOB PORT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 
 add_executable(dojo ${PORT_SOURCES} ${GENERATED_DIR}/asm_rec.c ${GENERATED_DIR}/libgte_rec.c
     ${GENERATED_DIR}/press_rec.c)
-add_dependencies(dojo shaders)
+# FAAD2 (src/faad2, LGPLv2): AAC decoding for the jukebox's .m4a support (see THIRD_PARTY.md).
+file(GLOB FAAD_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/faad2/libfaad/*.c)
+target_sources(dojo PRIVATE ${FAAD_SOURCES})
+target_include_directories(dojo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/faad2/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/faad2/libfaad)
+set_source_files_properties(${FAAD_SOURCES} PROPERTIES COMPILE_DEFINITIONS
+    "HAVE_INTTYPES_H=1;HAVE_MEMCPY=1;HAVE_STRING_H=1;HAVE_STRINGS_H=1;HAVE_SYS_STAT_H=1;HAVE_SYS_TYPES_H=1;APPLY_DRC;HAVE_LRINTF=1;PACKAGE_VERSION=\"2.11.2\"")
+add_dependencies(dojo shaders gl_shaders)
 # The port's emulated hardware is simulation state too; the host, renderer and context are not.
 foreach(sim_source gte.c kernel.c libcd.c libgpu.c gpu.c interim.c spu.c xa.c memory.c substep.c mdec.c)
     set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/${sim_source} APPEND PROPERTY COMPILE_OPTIONS ${SIM_SECTIONS})
@@ -253,7 +278,7 @@ if(DOJO_PLATFORM STREQUAL "windows")
         -Wl,--error-limit=0
         -static)
 else()
-    target_link_libraries(dojo PRIVATE dojo_game dojo_lib SDL3 pthread)
+    target_link_libraries(dojo PRIVATE dojo_game dojo_lib SDL3 pthread m)
     # Fixed at 0x400000, not position-independent (every address the game sees fits 24 bits; a 32-bit program
     # on a 64-bit kernel has all 4 GB, the console's memory at 0x80000000 among them), the simulation's
     # sections gathered (linux.ld), and libSDL3.so.0 found beside the program.

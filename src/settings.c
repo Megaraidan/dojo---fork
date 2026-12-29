@@ -10,9 +10,13 @@
 const char *const SETTINGS_ASPECTS[SETTINGS_ASPECT_COUNT] = {"auto", "4:3", "16:10", "16:9", "21:9", "24:10", "32:9"};
 const char *const SETTINGS_DOWNSAMPLES[SETTINGS_DOWNSAMPLE_COUNT] = {"off", "smooth", "native"};
 const char *const SETTINGS_CRTS[SETTINGS_CRT_COUNT] = {"off", "scanlines", "aperture", "mask"};
+const char *const SETTINGS_RENDERERS[SETTINGS_RENDERER_COUNT] = {"auto", "vulkan", "opengl", "software"};
+const char *const SETTINGS_CHAR_SELECT_LAYOUTS[SETTINGS_CHAR_SELECT_LAYOUT_COUNT] = {"mode1", "mode2"};
 
-Settings g_settings = {0, 4, SETTINGS_ASPECT_AUTO, 0, 0, 0, 100, 0, 0, 50, 100, 1, 0, {"auto", "auto"}, {"", ""}, {{0}}, {0},
-                       "", "dojo-matchmaker.fly.dev:7777", 7778, 1, 0, -1, 0, 0};
+int g_charSelectLayout; /* pc_rules.h: the Character Select Layouts mode the game reads live */
+
+Settings g_settings = {0, 4, SETTINGS_ASPECT_AUTO, SETTINGS_RENDERER_AUTO, 0, 0, 100, 0, 0, 50, 100, 1, 0, {"auto", "auto"}, {"", ""}, {{0}}, {0},
+                       "", "dojo-matchmaker.fly.dev:7777", 7778, 1, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 0};
 
 static int sScripted;
 
@@ -20,7 +24,7 @@ static const struct {
     const char *key;
     int *value;
 } sKeys[] = {
-    {"fps", &g_settings.fps},           {"scale", &g_settings.scale},   {"software", &g_settings.software},
+    {"fps", &g_settings.fps},           {"scale", &g_settings.scale},
     {"fullscreen", &g_settings.fullscreen}, {"vsync", &g_settings.vsync}, {"volume", &g_settings.volume},
     {"show_fps", &g_settings.showFps},  {"analog_stick", &g_settings.analog}, {"p2p_port", &g_settings.p2pPort},
     {"watch_hill", &g_settings.watch},  {"offline", &g_settings.offline}, {"stick_deadzone", &g_settings.deadzone},
@@ -29,6 +33,8 @@ static const struct {
     {"online_first_to", &g_settings.firstTo},
     {"fix_original_bugs", &g_settings.fixBugs}, {"extras", &g_settings.extras},
     {"japanese_blood", &g_settings.jpBlood},
+    {"jukebox_enabled", &g_settings.jukeboxEnabled}, {"jukebox_volume", &g_settings.jukeboxVolume},
+    {"jukebox_shuffle", &g_settings.jukeboxShuffle},
     {"crt_curvature", &g_settings.crtCurvature},
 };
 
@@ -40,8 +46,11 @@ static const struct {
     int count;
 } sChoices[] = {
     {"aspect", &g_settings.aspect, SETTINGS_ASPECTS, SETTINGS_ASPECT_COUNT},
+    {"renderer", &g_settings.renderer, SETTINGS_RENDERERS, SETTINGS_RENDERER_COUNT},
     {"downsample", &g_settings.downsample, SETTINGS_DOWNSAMPLES, SETTINGS_DOWNSAMPLE_COUNT},
     {"crt", &g_settings.crt, SETTINGS_CRTS, SETTINGS_CRT_COUNT},
+    {"char_select_layout", &g_settings.charSelectLayout, SETTINGS_CHAR_SELECT_LAYOUTS,
+     SETTINGS_CHAR_SELECT_LAYOUT_COUNT},
 };
 
 /* The settings that are text. */
@@ -91,6 +100,7 @@ void SettingsLoad(int scripted)
 {
     FILE *f;
     char line[256];
+    int legacySoftware = -1, sawRenderer = 0; /* the old boolean key, until the file is next saved */
     sScripted = scripted;
     DefaultName();
     InputDefaultBindings(-1);
@@ -109,6 +119,13 @@ void SettingsLoad(int scripted)
         }
         for (n = strlen(value); n > 0 && value[n - 1] == ' '; n--) {
             value[n - 1] = 0;
+        }
+        if (strcmp(key, "software") == 0) {
+            legacySoftware = atoi(value);
+            continue;
+        }
+        if (strcmp(key, "renderer") == 0) {
+            sawRenderer = 1; /* applied by sChoices below */
         }
         for (i = 0; i < sizeof(sTexts) / sizeof(sTexts[0]); i++) {
             if (strcmp(key, sTexts[i].key) == 0) {
@@ -164,6 +181,10 @@ void SettingsLoad(int scripted)
         }
     }
     fclose(f);
+    if (legacySoftware >= 0 && !sawRenderer) {
+        g_settings.renderer = legacySoftware ? SETTINGS_RENDERER_SOFTWARE : SETTINGS_RENDERER_AUTO;
+    }
+    g_settings.renderer = Clamp(g_settings.renderer, 0, SETTINGS_RENDERER_COUNT - 1);
     g_settings.fps = g_settings.fps <= 0 ? 0 : Clamp((g_settings.fps + 15) / 30 * 30, 30, 480);
     g_settings.scale = Clamp(g_settings.scale, 1, 8);
     g_settings.volume = Clamp(g_settings.volume, 0, 100);
@@ -176,6 +197,11 @@ void SettingsLoad(int scripted)
     g_settings.extras = Clamp(g_settings.extras, 0, 1);
     g_settings.jpBlood = Clamp(g_settings.jpBlood, 0, 1);
     g_settings.crtCurvature = Clamp(g_settings.crtCurvature, 0, 1);
+    g_settings.charSelectLayout = Clamp(g_settings.charSelectLayout, 0, SETTINGS_CHAR_SELECT_LAYOUT_COUNT - 1);
+    g_settings.jukeboxEnabled = Clamp(g_settings.jukeboxEnabled, 0, 1);
+    g_settings.jukeboxVolume = Clamp(g_settings.jukeboxVolume, 0, 100);
+    g_settings.jukeboxShuffle = Clamp(g_settings.jukeboxShuffle, 0, 1);
+    g_charSelectLayout = g_settings.charSelectLayout;
 }
 
 void SettingsSave(void)
@@ -189,6 +215,9 @@ void SettingsSave(void)
     for (i = 0; i < sizeof(sChoices) / sizeof(sChoices[0]); i++) {
         fprintf(f, "%s = %s\n", sChoices[i].key, sChoices[i].names[*sChoices[i].value]);
     }
+    /* The old boolean key, for older builds and launchers that only know it (1 exactly when the
+     * software renderer is the chosen one; auto/vulkan/opengl are all "not software" to them). */
+    fprintf(f, "software = %d\n", g_settings.renderer == SETTINGS_RENDERER_SOFTWARE ? 1 : 0);
     for (i = 0; i < sizeof(sTexts) / sizeof(sTexts[0]); i++) {
         fprintf(f, "%s = %s\n", sTexts[i].key, sTexts[i].value);
     }

@@ -33,8 +33,10 @@
 #include "pc_rules.h"
 #include "savestate.h"
 #include "vk_renderer.h"
+#include "gl_renderer.h"
 #include "settings.h"
 #include "overlay.h"
+#include "jukebox.h"
 #include "online.h"
 #include "input.h"
 #include "host.h"
@@ -50,6 +52,7 @@ static const char *sDiscPath = "game_files/Bushido Blade (USA).bin";
 static int sQuit;
 static Uint64 sNextFieldTime;
 static SDL_AudioStream *sAudio;
+extern short gGameState, gPlayMode, gCurrentStageId; /* the simulation's, read one-way for the jukebox */
 static unsigned long sField;
 static unsigned long sShotEvery;  /* DOJO_SHOT_EVERY: save the display every this many fields */
 static unsigned long sExitField;  /* DOJO_EXIT_FIELD: quit at this field */
@@ -247,6 +250,7 @@ void HostQueueAudio(const short *stereo, int frames)
     if (!sAudio || SDL_GetAudioStreamQueued(sAudio) > SPU_SAMPLE_RATE * 4 / 5) {
         return;
     }
+    JukeboxMix((short *)stereo, frames); /* custom music under the game sound (the field buffer is ours to finish) */
     SDL_PutAudioStreamData(sAudio, stereo, frames * 4);
 }
 
@@ -260,7 +264,24 @@ void HostSetRumbleBuffers(unsigned char *bufA, long lenA, unsigned char *bufB, l
 }
 
 static void SaveShot(const uint32_t *pixels, int w, int h);
-static int sVulkan;
+
+/* Which renderer drew the window (chosen in CreateRenderer, before the window exists: the Vulkan and
+ * OpenGL window flags are fixed at creation). `auto` tries Vulkan, then OpenGL, then software. */
+enum { HOST_SOFTWARE, HOST_VULKAN, HOST_OPENGL };
+static int sBackend = HOST_SOFTWARE;
+static int sStartedRenderer = SETTINGS_RENDERER_AUTO; /* what was asked for, for the menu's text */
+
+/* DOJO_RENDERER's names (settings.h's, plus "gl"); anything else is auto. */
+static int RendererFromName(const char *name)
+{
+    int i;
+    for (i = 0; i < SETTINGS_RENDERER_COUNT; i++) {
+        if (strcmp(name, SETTINGS_RENDERERS[i]) == 0) {
+            return i;
+        }
+    }
+    return strcmp(name, "gl") == 0 ? SETTINGS_RENDERER_OPENGL : SETTINGS_RENDERER_AUTO;
+}
 
 /* Widescreen (psxport.h). */
 int g_pcScreenMargin;
@@ -431,7 +452,7 @@ static void PresentPicture(void)
         SaveShot(flat, OVERLAY_WIDTH, OVERLAY_HEIGHT);
         sField = savedField;
     }
-    if (sVulkan) {
+    if (sBackend == HOST_VULKAN) {
         if (sShotEvery && sField % sShotEvery == 0) {
             int cw, ch;
             const uint32_t *pixels;
@@ -449,6 +470,26 @@ static void PresentPicture(void)
         }
         VkRendererSetOverlay(overlay, overlayChanged);
         VkRendererPresent(4.0f / 3.0f);
+        return;
+    }
+    if (sBackend == HOST_OPENGL) {
+        if (sShotEvery && sField % sShotEvery == 0) {
+            int cw, ch;
+            const uint32_t *pixels;
+            if (SDL_getenv("DOJO_SHOT_SHOWN")) {
+                /* "WxH": the picture as the window would show it, display mode and all */
+                cw = 1280, ch = 960;
+                sscanf(SDL_getenv("DOJO_SHOT_SHOWN"), "%dx%d", &cw, &ch);
+                pixels = GlRendererCaptureShown(4.0f / 3.0f, cw, ch);
+            } else {
+                pixels = GlRendererCapture(&cw, &ch);
+            }
+            if (pixels) {
+                SaveShot(pixels, cw, ch);
+            }
+        }
+        GlRendererSetOverlay(overlay, overlayChanged);
+        GlRendererPresent(4.0f / 3.0f);
         return;
     }
 
@@ -910,12 +951,17 @@ static int ChooseTicksPerFrame(void)
 static void UpdateOverlayContext(void)
 {
     OverlayContext context;
-    context.vulkan = sVulkan;
+    context.hardware = sBackend != HOST_SOFTWARE;
+    context.rendererRunning = sBackend == HOST_VULKAN   ? SETTINGS_RENDERER_VULKAN
+                              : sBackend == HOST_OPENGL ? SETTINGS_RENDERER_OPENGL
+                                                         : SETTINGS_RENDERER_SOFTWARE;
+    context.rendererStarted = sStartedRenderer;
+    context.rendererFailed = sStartedRenderer != SETTINGS_RENDERER_SOFTWARE &&
+                             sStartedRenderer != SETTINGS_RENDERER_AUTO && sBackend == HOST_SOFTWARE;
     context.online = NetplayActive();
     context.runningAspect = sRunningAspect;
     context.displayW = sDisplayW;
     context.displayH = sDisplayH;
-    context.runningSoftware = !sVulkan;
     context.displayHz = DisplayHz();
     context.ticksPerFrame = g_pcTicksPerFrame;
     OverlayUpdateContext(&context);
@@ -932,8 +978,10 @@ static void ApplySetting(OverlayChange change)
         }
         break;
     case OVERLAY_CHANGE_SCALE:
-        if (sVulkan) {
+        if (sBackend == HOST_VULKAN) {
             VkRendererSetScale(g_settings.scale);
+        } else if (sBackend == HOST_OPENGL) {
+            GlRendererSetScale(g_settings.scale);
         }
         break;
     case OVERLAY_CHANGE_FULLSCREEN:
@@ -941,8 +989,10 @@ static void ApplySetting(OverlayChange change)
         break;
     case OVERLAY_CHANGE_VSYNC:
         sDriverPaces = sSlowPresents = 0; /* looked for again */
-        if (sVulkan) {
+        if (sBackend == HOST_VULKAN) {
             VkRendererSetVsync(g_settings.vsync);
+        } else if (sBackend == HOST_OPENGL) {
+            GlRendererSetVsync(g_settings.vsync);
         } else {
             SDL_SetRenderVSync(sRenderer, g_settings.vsync ? 1 : 0);
         }
@@ -953,8 +1003,10 @@ static void ApplySetting(OverlayChange change)
         }
         break;
     case OVERLAY_CHANGE_PICTURE:
-        if (sVulkan) {
+        if (sBackend == HOST_VULKAN) {
             VkRendererSetDisplay(g_settings.downsample, g_settings.crt, g_settings.crtCurvature);
+        } else if (sBackend == HOST_OPENGL) {
+            GlRendererSetDisplay(g_settings.downsample, g_settings.crt, g_settings.crtCurvature);
         }
         break;
     case OVERLAY_CHANGE_RULES:
@@ -962,6 +1014,11 @@ static void ApplySetting(OverlayChange change)
         if (!NetplayActive()) {
             g_pcRules = HostOwnRules();
         }
+        break;
+    case OVERLAY_CHANGE_JUKEBOX:
+        JukeboxSetEnabled(g_settings.jukeboxEnabled);
+        JukeboxSetVolume(g_settings.jukeboxVolume);
+        JukeboxSetShuffle(g_settings.jukeboxShuffle);
         break;
     case OVERLAY_CHANGE_QUIT:
         sQuit = 1;
@@ -1006,6 +1063,97 @@ static void GameEntry(void)
 {
     GameMain();
     sQuit = 1;
+}
+
+/* Creates the window for one renderer and starts it; 0 (with no window left) if it cannot. A hardware
+ * renderer draws at the scale setting (default 4) times the console's resolution; the software one at 1x
+ * on the CPU. The saved picture settings are applied to a hardware renderer at once. */
+static int TryVulkan(int hidden)
+{
+    sWindow = SDL_CreateWindow("Dojo", 1600, 900,
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | (hidden ? SDL_WINDOW_HIDDEN : 0));
+    if (!sWindow) {
+        return 0;
+    }
+    if (!VkRendererInit(sWindow, g_settings.scale, g_pcScreenMargin)) {
+        SDL_DestroyWindow(sWindow);
+        sWindow = NULL;
+        return 0;
+    }
+    sBackend = HOST_VULKAN;
+    VkRendererSetDisplay(g_settings.downsample, g_settings.crt, g_settings.crtCurvature);
+    if (g_settings.vsync) {
+        VkRendererSetVsync(1);
+    }
+    return 1;
+}
+
+static int TryOpenGL(int hidden)
+{
+    if (!SDL_GL_LoadLibrary(NULL)) {
+        return 0;
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0);
+    sWindow = SDL_CreateWindow("Dojo", 1600, 900,
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL | (hidden ? SDL_WINDOW_HIDDEN : 0));
+    if (!sWindow) {
+        SDL_GL_UnloadLibrary();
+        return 0;
+    }
+    if (!GlRendererInit(sWindow, g_settings.scale, g_pcScreenMargin)) {
+        SDL_DestroyWindow(sWindow);
+        sWindow = NULL;
+        SDL_GL_UnloadLibrary(); /* ours, before the window: the renderer's own load is already released */
+        return 0;
+    }
+    sBackend = HOST_OPENGL;
+    GlRendererSetDisplay(g_settings.downsample, g_settings.crt, g_settings.crtCurvature);
+    GlRendererSetVsync(g_settings.vsync);
+    return 1;
+}
+
+static void TrySoftware(void)
+{
+    sWindow = SDL_CreateWindow("Dojo", 1280, 960,
+                               SDL_WINDOW_RESIZABLE | (SDL_getenv("DOJO_HIDDEN") ? SDL_WINDOW_HIDDEN : 0));
+    if (!sWindow) {
+        HostFatal("SDL_CreateWindow: %s", SDL_GetError());
+    }
+    sRenderer = SDL_CreateRenderer(sWindow, NULL);
+    if (!sRenderer) {
+        HostFatal("SDL_CreateRenderer: %s", SDL_GetError());
+    }
+    SDL_SetRenderVSync(sRenderer, g_settings.vsync ? 1 : 0);
+    sBackend = HOST_SOFTWARE;
+}
+
+/* The one place the window is created: SDL_WINDOW_VULKAN and SDL_WINDOW_OPENGL are fixed at creation,
+ * so the renderer is chosen here (g_settings.renderer, after DOJO_RENDERER and the hidden rule). */
+static void CreateRenderer(void)
+{
+    int hidden = SDL_getenv("DOJO_HIDDEN") != NULL;
+    switch (g_settings.renderer) {
+    case SETTINGS_RENDERER_VULKAN:
+        if (TryVulkan(hidden)) return;
+        break;
+    case SETTINGS_RENDERER_OPENGL:
+        if (TryOpenGL(hidden)) return;
+        break;
+    case SETTINGS_RENDERER_SOFTWARE:
+        break;
+    default: /* auto: Vulkan, then OpenGL, then software */
+        if (TryVulkan(hidden)) return;
+        if (TryOpenGL(hidden)) return;
+        break;
+    }
+    TrySoftware();
 }
 
 int main(int argc, char **argv)
@@ -1076,7 +1224,7 @@ int main(int argc, char **argv)
             g_settings.scale = atoi(scale) < 1 ? 1 : (atoi(scale) > 8 ? 8 : atoi(scale));
         }
         if (which) {
-            g_settings.software = strcmp(which, "software") == 0;
+            g_settings.renderer = RendererFromName(which);
         }
         /* DOJO_DOWNSAMPLE / DOJO_CRT: settings.h's names; DOJO_CRT_CURVATURE: 0 or 1 */
         for (i = 0; SDL_getenv("DOJO_DOWNSAMPLE") && i < SETTINGS_DOWNSAMPLE_COUNT; i++) {
@@ -1094,42 +1242,20 @@ int main(int argc, char **argv)
         }
     }
     SetAspect();
-    if (SDL_getenv("DOJO_HIDDEN") && !(SDL_getenv("DOJO_RENDERER") && !g_settings.software)) {
-        /* For tests run while someone uses the machine: no window on the screen, drawn on the CPU (the
-         * simulation is the same with either renderer). DOJO_RENDERER=vulkan keeps Vulkan, drawing into a
-         * hidden window that is never presented to (a test of its pictures takes DOJO_SHOT_SHOWN's). */
-        g_settings.software = 1;
-    }
     {
-        /* Vulkan draws at the scale setting (default 4) times the console's resolution; the software
-         * setting, or no Vulkan, draws at 1x on the CPU. */
-        if (!g_settings.software) {
-            sWindow = SDL_CreateWindow("Dojo", 1600, 900, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN |
-                                                              (SDL_getenv("DOJO_HIDDEN") ? SDL_WINDOW_HIDDEN : 0));
-            if (sWindow && VkRendererInit(sWindow, g_settings.scale, g_pcScreenMargin)) {
-                sVulkan = 1;
-                VkRendererSetDisplay(g_settings.downsample, g_settings.crt, g_settings.crtCurvature);
-            } else if (sWindow) {
-                SDL_DestroyWindow(sWindow);
-                sWindow = NULL;
-            }
+        const char *which = SDL_getenv("DOJO_RENDERER");
+        int explicitHardware = which && (strcmp(which, "vulkan") == 0 || strcmp(which, "opengl") == 0 ||
+                                         strcmp(which, "gl") == 0);
+        if (SDL_getenv("DOJO_HIDDEN") && !explicitHardware) {
+            /* For tests run while someone uses the machine: no window on the screen, drawn on the CPU (the
+             * simulation is the same with either renderer). DOJO_RENDERER=vulkan|opengl keeps that hardware
+             * renderer, drawing into a hidden window that is never presented to (a test of its pictures takes
+             * DOJO_SHOT_SHOWN's). */
+            g_settings.renderer = SETTINGS_RENDERER_SOFTWARE;
         }
     }
-    if (!sVulkan) {
-        sWindow = SDL_CreateWindow("Dojo", 1280, 960,
-                                   SDL_WINDOW_RESIZABLE | (SDL_getenv("DOJO_HIDDEN") ? SDL_WINDOW_HIDDEN : 0));
-        if (!sWindow) {
-            HostFatal("SDL_CreateWindow: %s", SDL_GetError());
-        }
-        sRenderer = SDL_CreateRenderer(sWindow, NULL);
-        if (!sRenderer) {
-            HostFatal("SDL_CreateRenderer: %s", SDL_GetError());
-        }
-        SDL_SetRenderVSync(sRenderer, g_settings.vsync ? 1 : 0);
-    }
-    if (sVulkan && g_settings.vsync) {
-        VkRendererSetVsync(1);
-    }
+    sStartedRenderer = g_settings.renderer;
+    CreateRenderer();
     SDL_SetWindowTitle(sWindow, "Dojo   (F1: options)");
     if (g_settings.fullscreen) {
         SDL_SetWindowFullscreen(sWindow, true);
@@ -1142,6 +1268,7 @@ int main(int argc, char **argv)
             SDL_ResumeAudioStreamDevice(sAudio);
         }
     }
+    JukeboxInit(NULL); /* music/ beside the executable; scans and decodes on its own thread */
     InputInit();
 
     g_pcTicksPerFrame = ChooseTicksPerFrame();
@@ -1321,6 +1448,7 @@ int main(int argc, char **argv)
             }
             continue;
         }
+        JukeboxUpdateContext(gGameState, gPlayMode, gCurrentStageId);
         InputUpdateRumble(!OnlineWantsToWatch());
         StateRoundTripTest();
         {
@@ -1381,9 +1509,12 @@ int main(int argc, char **argv)
         SettingsSave(); /* the window closed with the menu up: what was changed in it (shutting it saves too) */
     }
     OnlineDisconnect();
+    JukeboxShutdown();
     InputShutdown();
-    if (sVulkan) {
+    if (sBackend == HOST_VULKAN) {
         VkRendererShutdown();
+    } else if (sBackend == HOST_OPENGL) {
+        GlRendererShutdown();
     }
     SDL_Quit();
     return 0;

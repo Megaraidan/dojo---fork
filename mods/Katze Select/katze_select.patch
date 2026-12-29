@@ -1,0 +1,939 @@
+--- a/include/cd.h
++++ b/include/cd.h
+@@ -119,6 +119,8 @@
+ void UpdateCdSubsystem(void);
+ int IsCdIdle(void);
+ int StartCdFileRead(int handle, void *buffer);
++int StartCdFileRangeRead(int handle, int sectorCount, void *buffer);
++int GetCdFileStartSector(int handle);
+ int ResolveCdFileHandle(int category, int index);
+ int GetCdFileSize(int handle);
+ int WaitCdIdle(void);
+--- a/include/asset_load.h
++++ b/include/asset_load.h
+@@ -24,6 +24,7 @@
+ void ClearCachedResources(void);
+ int *LoadResourceGroup(int group, int *dest);
+ int FindCachedResourceIndex(int resourceId);
++int LoadResourceRange(int firstId, int lastId, unsigned char *buffer, unsigned int capacity);
+ const void *GetCachedResourceBase(int resourceId);
+ unsigned int GetCachedResourceSize(int resourceId);
+ 
+--- a/src/cd.c
++++ b/src/cd.c
+@@ -1486,6 +1486,30 @@
+     return 1;
+ }
+ 
++int GetCdFileStartSector(int handle)
++{
++    return CdPosToInt(&gCdFileTable[(short)handle].location);
++}
++
++/* Reads a contiguous run of sectors beginning at `handle`'s first sector, so files that lie next
++ * to each other on the disc take one command's setup instead of one each. */
++int StartCdFileRangeRead(int handle, int sectorCount, void *buffer)
++{
++    CdFileEntry *file;
++
++    if (gCdDrive.stream.state != CD_STREAM_IDLE)
++        return 0;
++
++    file = &gCdFileTable[(short)handle];
++    gCdDrive.stream.handle = handle;
++    gCdDrive.stream.startLoc = &file->location;
++    gCdDrive.stream.dest = buffer;
++    gCdDrive.stream.stopRequested = 0;
++    gCdDrive.stream.state = CD_STREAM_READ_SETMODE;
++    gCdDrive.stream.sectorCount = sectorCount;
++    return 1;
++}
++
+ int ResolveCdFileHandle(int category, int index)
+ {
+     return gCdCategoryFirstFile[category] + index;
+--- a/src/cloth.c
++++ b/src/cloth.c
+@@ -104,6 +104,10 @@
+     int length;
+     ClothLink *link;
+ 
++    if (model == 0 || model->points == 0 || model->links == 0 ||
++        from < 0 || to < 0 || from >= model->pointCount || to >= model->pointCount) {
++        return 0;
++    }
+     if (from == to || (model->points[from].massOrPin >= 0 && model->points[to].massOrPin >= 0)) {
+         return 0;
+     }
+@@ -124,6 +128,10 @@
+     link->maxLength = length * 3;
+     link->stiffnessDiv = stiffnessDiv;
+     link->endpoints.packed = ((u_int)from << 16) | to;
++    if (model->points[from].outLinkCount < 0 || model->points[from].outLinkCount >= 8 ||
++        model->points[to].inLinkCount < 0 || model->points[to].inLinkCount >= 8) {
++        return 0;
++    }
+     model->points[from].outLinks.indices[model->points[from].outLinkCount++] = model->linkCount;
+     model->points[to].inLinks.indices[model->points[to].inLinkCount++] = model->linkCount;
+     ++model->linkCount;
+@@ -171,6 +179,7 @@
+         point->inLinkCount = 0;
+     }
+ 
++    if (pinnedCount <= 0) pinnedCount = 1;
+     center.vx /= pinnedCount;
+     center.vy /= pinnedCount;
+     center.vz /= pinnedCount;
+@@ -867,6 +876,11 @@
+ 
+ void SolveFighterClothLinks(ClothModel *model)
+ {
++    if (model == 0 || model->links == 0 || model->points == 0 || model->linkCount <= 0 ||
++        model->pointCount <= 0) {
++        return;
++    }
++
+     ClothLink *link;
+     ClothPoint *points;
+     ClothPoint *first;
+@@ -888,6 +902,17 @@
+     points = model->points;
+     maxDelta = link->endpoints.packed; /* reused, as in the original */
+     restLength = link->restLength;
++    /* Bounds-check every endpoint before dereferencing any point. */
++    {
++        int i;
++        for (i = 0; i < model->linkCount; i++) {
++            int pk = model->links[i].endpoints.packed;
++            if ((pk >> 16) < 0 || (pk >> 16) >= model->pointCount ||
++                (pk & 0xffff) < 0 || (pk & 0xffff) >= model->pointCount) {
++                return;
++            }
++        }
++    }
+     first = &points[maxDelta >> 16];
+     second = &points[maxDelta & 0xffff];
+     maxDelta = restLength * 3;
+@@ -945,6 +970,7 @@
+             distance = (squared << 16) >> (16 - (distance >> 1));
+         }
+         gte_ldlvl(CLOTH_SCRATCH->diffStart.linkDelta);
++        if (distance == 0) { distance = 1; }
+         distance = ((distance - restLength) << 14) / distance;
+         restLength = link->restLength;
+         maxDelta = restLength * 3;
+@@ -977,7 +1003,8 @@
+         distance = (squared << 16) >> (16 - (distance >> 1));
+     }
+     gte_ldlvl(CLOTH_SCRATCH->diffStart.linkDelta);
+-    distance = ((distance - restLength) << 14) / distance;
++    if (distance == 0) { distance = 1; }
++        distance = ((distance - restLength) << 14) / distance;
+     gte_lddp(distance);
+     gte_gpf12();
+     gte_stlvl(forceOut);
+--- a/src/fighter_cloth.c
++++ b/src/fighter_cloth.c
+@@ -525,6 +525,12 @@
+     ClothItem *item;
+     int *vertexIndexWord;
+ 
++    if (node == 0 || node->meshIndex == SCENE_MESH_NONE || node->meshIndex < 0 ||
++        (unsigned int)node->modelSlot >= MODEL_TABLE_COUNT || gModelTables[node->modelSlot] == 0 ||
++        (unsigned int)node->meshIndex >= gModelTableCounts[node->modelSlot] ||
++        gModelTables[node->modelSlot][node->meshIndex] == 0) {
++        return;
++    }
+     meshCursor = gModelTables[node->modelSlot][node->meshIndex];
+     faceLinkOut = (short *)GetArenaFreePtr() + 16;
+     count = *meshCursor++;
+--- a/src/fighter_pose.c
++++ b/src/fighter_pose.c
+@@ -12,6 +12,39 @@
+ #include "light.h"
+ #include "fighter.h"
+ #include "model_arena.h"
++#ifdef TARGET_PC
++#include "pc_rules.h"
++#endif
++
++/* Boss-select empty-hand correction for Kindachi/Hongou/Katze/Hanzaki (M12..M15):
++ * their right hand is fused into the weapon mesh, so the select screen puts the
++ * model's own left-hand mesh on the right bone. Turn that replacement hand 180
++ * degrees about its finger axis (local Y) so it faces the right way, hide the
++ * stale weapon shadow, and give the hand the left-hand shadow silhouette.
++ * Match leaves the original weapon mesh/shadow in place. */
++#define BOSS_EMPTY_HAND_RIGHT_SHADOW   4
++#define BOSS_EMPTY_HAND_LEFT_SHADOW    7
++
++static int BossEmptyHandReplacementMesh(int characterId)
++{
++    switch (characterId) {
++    case 12: return 10; /* Kindachi M12 left hand */
++    case 13: return 11; /* Hongou M13 left hand */
++    case 14: return 14; /* Katze M14 left hand */
++    case 15: return 3;  /* Hanzaki M15 left hand */
++    default: return -1;
++    }
++}
++
++static int BossEmptyHandShadowCorrection(int characterId, int rightHandMesh)
++{
++#ifdef TARGET_PC
++    if (!PC_EXTRAS) return 0;
++#endif
++    if (characterId < 12 || characterId > 15) return 0;
++    if (rightHandMesh != BossEmptyHandReplacementMesh(characterId)) return 0;
++    return 1;
++}
+ #include "scene_node.h"
+ #include "fighter_cloth.h"
+ #include "fighter_pose.h"
+@@ -159,6 +192,19 @@
+     rootNode->matrixState = SCENE_MATRIX_DIRTY;
+     do {
+         UpdateNodeWorldMatrix(&joints[i]);
++#ifdef TARGET_PC
++        if (i == FIGHTER_JOINT_RIGHT_HAND &&
++            PC_EXTRAS &&
++            BossEmptyHandShadowCorrection(GetFighterCharacterId(side), joints[i].meshIndex)) {
++            int row;
++
++            /* Local 180-degree roll about the finger axis: B * RotY(PI). */
++            for (row = 0; row < 3; row++) {
++                joints[i].worldMatrix.m[row][0] = (short)-joints[i].worldMatrix.m[row][0];
++                joints[i].worldMatrix.m[row][2] = (short)-joints[i].worldMatrix.m[row][2];
++            }
++        }
++#endif
+         ++i;
+     } while (i < FIGHTER_JOINT_COUNT);
+ 
+@@ -216,9 +262,21 @@
+             SetSlotClothFloorY(side, floorY);
+             SetShadowPartsFloorY(gFighterShadows[side], floorY);
+             node = gFighterShadows[side];
+-            while (node->meshIndex != SCENE_MESH_NONE) {
+-                *gRenderQueueCursor++ = node;
+-                ++node;
++            {
++                int bossEmptyHand =
++                    BossEmptyHandShadowCorrection(GetFighterCharacterId(side),
++                                                  joints[FIGHTER_JOINT_RIGHT_HAND].meshIndex);
++                while (node->meshIndex != SCENE_MESH_NONE) {
++                    if (
++#ifdef TARGET_PC
++                        PC_EXTRAS &&
++#endif
++                        bossEmptyHand && node->parent == &joints[FIGHTER_JOINT_RIGHT_HAND]) {
++                        node->meshIndex = BOSS_EMPTY_HAND_LEFT_SHADOW;
++                    }
++                    *gRenderQueueCursor++ = node;
++                    ++node;
++                }
+             }
+         } else if (GetMoatFloorHeight(joints[FIGHTER_JOINT_PELVIS].worldMatrix.t[0],
+                                          joints[FIGHTER_JOINT_PELVIS].worldMatrix.t[2]) == 0) {
+--- a/src/menu_state.c
++++ b/src/menu_state.c
+@@ -246,7 +246,17 @@
+         if (gPovModeEnabled == 1)
+             gCharSelectMenuType = SELECT_MODE_POV_VS;
+         else
++{
++#ifdef TARGET_PC
++            if (PC_EXTRAS) {
++                gCharSelectMenuType = SELECT_MODE_VS_KATZE;
++            } else {
++                gCharSelectMenuType = gKatzeUnlocked ? SELECT_MODE_VS_KATZE : SELECT_MODE_VS;
++            }
++#else
+             gCharSelectMenuType = gKatzeUnlocked ? SELECT_MODE_VS_KATZE : SELECT_MODE_VS;
++#endif
++        }
+         break;
+     case PLAY_MODE_PRACTICE:
+         gCharSelectMenuType = SELECT_MODE_PRACTICE;
+@@ -399,7 +409,11 @@
+         }
+         FinalizeCharacterWeaponSelect(&p1SelectedChar, &p2SelectedChar, &p1SelectedWeapon, &p2SelectedWeapon);
+         i = 1 - gCharSelectLayout;
+-        gSelectedFighter[0] = (short)(p1SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++        gSelectedFighter[0] = (short)(
++#ifdef TARGET_PC
++            PC_EXTRAS ? p1SelectedChar + (p1SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0) :
++#endif
++            p1SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
+         gSelectedWeapon[0] = p1SelectedWeapon;
+         if (gPlayMode == PLAY_MODE_STORY) {
+             if (gStoryChallengerActive == 0) {
+@@ -407,7 +421,11 @@
+                 gGameState = GAME_STATE_INIT_STORY_PROLOGUE;
+             } else {
+                 gGameState = GAME_STATE_INIT_COMBAT;
+-                gSelectedFighter[1] = (short)(p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++                gSelectedFighter[1] = (short)(
++#ifdef TARGET_PC
++            PC_EXTRAS ? p2SelectedChar + (p2SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0) :
++#endif
++            p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
+                 gSelectedWeapon[1] = p2SelectedWeapon;
+             }
+         } else if (gPlayMode == PLAY_MODE_SLASH) {
+@@ -420,7 +438,11 @@
+         } else if (gPlayMode == PLAY_MODE_PRACTICE) {
+             int stage;
+ 
+-            gSelectedFighter[1] = (short)(p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++            gSelectedFighter[1] = (short)(
++#ifdef TARGET_PC
++            PC_EXTRAS ? p2SelectedChar + (p2SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0) :
++#endif
++            p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+             stage = gPracticeStageSelectTable[GetSelectedStageIndex()];
+             gGameState = GAME_STATE_INIT_COMBAT;
+@@ -448,12 +470,20 @@
+             gCurrentStageId = stage;
+             gPrevStageId = stage;
+             gGameState = GAME_STATE_INIT_COMBAT;
+-            gSelectedFighter[1] = (short)(p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++            gSelectedFighter[1] = (short)(
++#ifdef TARGET_PC
++            PC_EXTRAS ? p2SelectedChar + (p2SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0) :
++#endif
++            p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+         } else if (gPlayMode == PLAY_MODE_LINK) {
+             int stage;
+ 
+-            gSelectedFighter[1] = (short)(p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++            gSelectedFighter[1] = (short)(
++#ifdef TARGET_PC
++            PC_EXTRAS ? p2SelectedChar + (p2SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0) :
++#endif
++            p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+             stage = gLinkStageSelectTable[GetSelectedStageIndex()];
+             gGameState = GAME_STATE_INIT_COMBAT;
+--- a/src/resource_cache.c
++++ b/src/resource_cache.c
+@@ -3,12 +3,13 @@
+  * base and byte size remembered by resource id for later lookups.
+  */
+ #include "asset_load.h"
++#include "cd.h"
+ 
+ #define RESOURCE_GROUP_END       0xFF
+ #define RESOURCE_GROUP_COUNT     7
+ #define RESOURCE_GROUP_MAX_ITEMS 8
+-#define RESOURCE_CACHE_CAPACITY  10
++#define RESOURCE_CACHE_CAPACITY  24
+ 
+ static int gCachedResourceCount = 0;     /* files cached since the last clear */
+ int gResourceCacheUnusedWord = 0; /* 4 bytes; nothing reads or writes them */
+@@ -51,6 +52,34 @@
+     return dest;
+ }
+ 
++/* Caches `firstId`..`lastId` from one contiguous disc read. Their sectors need not be adjacent;
++ * each file's base is found from its own location in the disc table. */
++int LoadResourceRange(int firstId, int lastId, unsigned char *buffer, unsigned int capacity)
++{
++    int firstSector = GetCdFileStartSector(firstId);
++    int lastSector = GetCdFileStartSector(lastId);
++    int sectorCount = lastSector + (GetCdFileSize(lastId) + CD_SECTOR_SIZE - 1) / CD_SECTOR_SIZE - firstSector;
++    unsigned int spanBytes = sectorCount * CD_SECTOR_SIZE;
++    int id;
++
++    if (spanBytes > capacity)
++        return 0;
++    WaitCdIdle();
++    if (!StartCdFileRangeRead(firstId, sectorCount, buffer))
++        return 0;
++    WaitCdIdle();
++    for (id = firstId; id <= lastId; id++) {
++        int offset = (GetCdFileStartSector(id) - firstSector) * CD_SECTOR_SIZE;
++        int *dest = (int *)(buffer + offset);
++        int byteCount = dest[dest[0] + 1];
++        gCachedResourceIds[gCachedResourceCount] = id;
++        gCachedResourceBases[gCachedResourceCount] = dest;
++        gCachedResourceSizes[gCachedResourceCount] = byteCount;
++        gCachedResourceCount++;
++    }
++    return spanBytes;
++}
++
+ int FindCachedResourceIndex(int resourceId)
+ {
+     int i;
+--- a/src/select_scene.c
++++ b/src/select_scene.c
+@@ -29,6 +29,8 @@
+ #include "gradient_bg.h"
+ #include "menu_state.h"
+ #include "asset_load.h"
++#include "combat_state.h"
++#include "cd.h"
+ #include "light_init.h"
+ #include "main.h"
+ #include "model_table.h"
+@@ -40,6 +42,9 @@
+ #include "render.h"
+ #include "rot_matrix.h"
+ #include "fog.h"
++#ifdef TARGET_PC
++#include "pc_rules.h"
++#endif
+ 
+ typedef enum SelectPhase {
+     SELECT_PHASE_CHARACTER = 0,
+@@ -170,6 +175,12 @@
+ static struct SceneNode gSelectWeaponShadows[2];
+ static int gDefaultSelection[2][2]; /* only [0] is used */
+ static struct MenuAnimState gSelectAnimations[MENU_ANIM_SLOT_COUNT];
++#ifdef TARGET_PC
++/* Katze and the five bosses (archive ids 12..17) total 733,664 bytes. Caching them up front
++ * keeps browsing the select screen from stopping the XA music for a synchronous CD read. */
++#define SELECT_BOSS_ARCHIVE_CACHE_SIZE 0xC2000
++static unsigned char sSelectBossArchiveCache[SELECT_BOSS_ARCHIVE_CACHE_SIZE] __attribute__((section(".bss")));
++#endif
+ 
+ char *InitCharacterSelectScene(int costumeLayout, int selectMode, char *mainCursor, struct SceneNode *workBuffer)
+ {
+@@ -214,6 +225,10 @@
+     mainCursor = (char *)LoadResourceGroup(
+         gSelectCostumeBank == 0 ? RESOURCE_GROUP_SELECT_VS_MAIN : RESOURCE_GROUP_SELECT_STORY_MAIN,
+         (int *)mainCursor);
++#ifdef TARGET_PC
++    if (selectMode == SELECT_MODE_VS_KATZE)
++        LoadResourceRange(12, 17, sSelectBossArchiveCache, SELECT_BOSS_ARCHIVE_CACHE_SIZE);
++#endif
+     if ((unsigned)((int *)mainCursor - (int *)mainBase) >= SELECT_MAIN_BUFFER_LIMIT) {
+         TriggerDebugTrap();
+     }
+@@ -476,6 +491,12 @@
+         }
+     }
+     gSelectWeaponSlotP2 = 0;
+     FreeAllFighterCloth();
+     ReloadSelectFighterModels(1, 1);
+     gameMode = gSelectGameMode;
+@@ -589,6 +610,12 @@
+     struct MenuAnimState *anim = &gSelectAnimations[slot];
+ 
+     anim->flags &= ~MENU_ANIM_FLAG_CHAR_CONFIRMED;
++#ifdef TARGET_PC
++    if (PC_EXTRAS) {
++        anim->flags &= ~MENU_ANIM_FLAG_WEAPON_CONFIRMED;
++        anim->flags &= ~MENU_ANIM_FLAG_P2_WEAPON_CUE;
++    }
++#endif
+     anim->script = slot == MENU_ANIM_SLOT_P1 ? gSelectP1Script : gSelectP2Script;
+     anim->duration = 0;
+     anim->timer = 0;
+@@ -650,13 +650,15 @@
+     if (!p1Cancel && !p2Cancel) {
+         return;
+     }
+-    if (((p1->flags | p2->flags) & MENU_ANIM_FLAG_WEAPON_CONFIRMED) != 0) {
+-        return;
+-    }
+     if (gSelectPhase == SELECT_PHASE_WEAPON) {
++        if (((p1->flags | p2->flags) & MENU_ANIM_FLAG_WEAPON_CONFIRMED) != 0) {
++            return;
++        }
+         WaitGpuIdle();
+         gSelectInitCount = 0;
+         sSelectKeepCursors = 1;
+@@ -639,6 +666,81 @@
+     }
+ }
+ #endif
++
++
++/* Boss/Katze native weapon already loaded on bone 6; render it instead of empty hand
++ * once character + original weapon are confirmed. No new mesh or VRAM is created. */
++static int BossCharacterIdForSlot(int characterSlot)
++{
++    int characterId;
++#ifdef TARGET_PC
++    if (!PC_EXTRAS) return -1;
++#endif
++    int count = (int)(sizeof(gSelectSlotToCharacter) / sizeof(gSelectSlotToCharacter[0]));
++
++    if (characterSlot < 0 || characterSlot >= count) return -1;
++    characterId = gSelectSlotToCharacter[characterSlot];
++    if (characterId < 12 || characterId > 17) return -1;
++    return characterId;
++}
++
++static int BossNativeWeaponMeshForCharacterId(int characterId)
++{
++    switch (characterId) {
++    case 12: return 16; /* Kindachi M12 nodachi */
++    case 13: return 12; /* Hongou M13 long sword */
++    case 14: return 15; /* Katze M14 gun */
++    case 15: return 4;  /* Hanzaki M15 katana */
++    case 16: return 9;  /* Sazanka M16 bouto */
++    case 17: return 5;  /* Tsubame M17 rapier */
++    default: return -1;
++    }
++}
++
++static int BossNativeWeaponMeshForPlayer(int player)
++{
++    int characterId;
++#ifdef TARGET_PC
++    if (!PC_EXTRAS) return -1;
++#endif
++    int meshIndex;
++    int modelSlot;
++    int meshCount;
++
++    if (player < 0 || player > 1) return -1;
++    characterId = BossCharacterIdForSlot(gSelectCharIndex[player]);
++    if (characterId < 0) return -1;
++    meshIndex = BossNativeWeaponMeshForCharacterId(characterId);
++    if (meshIndex < 0) return -1;
++    modelSlot = player + MODEL_SLOT_P1_FIGHTER;
++    meshCount = (unsigned int)modelSlot < MODEL_TABLE_COUNT ? gModelTableCounts[modelSlot] : 0;
++    if (gModelTables[modelSlot] == 0) return -1;
++    if ((unsigned int)meshIndex >= (unsigned int)meshCount || gModelTables[modelSlot][meshIndex] == 0) return -1;
++    return meshIndex;
++}
++
++static int BossWeaponSlotForCharacterSlot(int characterSlot)
++{
++    int characterId = BossCharacterIdForSlot(characterSlot);
++    int weaponId;
++    int slot;
++    int bossIndex;
++
++    if (characterId < 0) return 0;
++    bossIndex = characterId - 12;
++    weaponId = gBossDefaultWeapons[bossIndex];
++    for (slot = 0; slot < SELECT_WEAPON_SLOT_COUNT + 1; slot++) {
++        if (gSelectSlotToWeapon[slot] == weaponId) return slot;
++    }
++    /* Sazanka uses WEAPON_ID_BOUT6_BOSS, which has no regular card;
++     * use Naginata for the harmless select-screen weapon type. */
++    if (characterId == 16) {
++        for (slot = 0; slot < SELECT_WEAPON_SLOT_COUNT; slot++) {
++            if (gSelectSlotToWeapon[slot] == WEAPON_ID_NAGINATA) return slot;
++        }
++    }
++    return 0;
++}
+ 
+ /* The Japanese build's stage select moves on the horizontal input alone. */
+ #ifdef VERSION_JP
+@@ -727,11 +829,19 @@
+             p2Dir = 0;
+             p2Confirm = 0;
+         }
++#ifdef TARGET_PC
++        if (gSelectGameMode == SELECT_MODE_VS_KATZE) {
++            menuValue = PC_EXTRAS ? SELECT_SLOT_KATZE : PLAYABLE_CHARACTER_COUNT - 1;
++        } else {
++            menuValue = PLAYABLE_CHARACTER_COUNT - 1;
++        }
++#else
+         if (gSelectGameMode == SELECT_MODE_VS_KATZE) {
+             menuValue = SELECT_SLOT_KATZE;
+         } else {
+             menuValue = PLAYABLE_CHARACTER_COUNT - 1;
+         }
++#endif
+         gSelectCharIndex[0] += p1Dir;
+         if (gSelectCharIndex[0] < 0) {
+             gSelectCharIndex[0] = menuValue;
+@@ -928,6 +1038,37 @@
+             }
+         } while (gSelectTwoPlayer >= ++player);
+     }
++    /* Katze + bosses: character and original weapon are confirmed together. */
++    if (
++#ifdef TARGET_PC
++        PC_EXTRAS &&
++#endif
++        gSelectCharIndex[0] >= SELECT_SLOT_KATZE) {
++        struct MenuAnimState *extraAnim = &gSelectAnimations[MENU_ANIM_SLOT_P1];
++        if (((extraAnim->flags & MENU_ANIM_FLAG_CHAR_CONFIRMED) != 0) &&
++            ((extraAnim->flags & MENU_ANIM_FLAG_WEAPON_CONFIRMED) == 0)) {
++            extraAnim->flags |= MENU_ANIM_FLAG_CHAR_CONFIRMED | MENU_ANIM_FLAG_WEAPON_CONFIRMED;
++            /* Boss/Katze native weapon type, not Katana. */
++            gSelectWeaponSlotP1 = BossWeaponSlotForCharacterSlot(gSelectCharIndex[0]);
++            /* Bosses/Katze ids >= 12 receive their real weapon in combat_state.c. */
++        }
++    }
++    if (gSelectTwoPlayer != 0 &&
++#ifdef TARGET_PC
++        PC_EXTRAS &&
++#endif
++        gSelectCharIndex[1] >= SELECT_SLOT_KATZE) {
++        struct MenuAnimState *extraAnim = &gSelectAnimations[MENU_ANIM_SLOT_P2];
++        if (((extraAnim->flags & MENU_ANIM_FLAG_CHAR_CONFIRMED) != 0) &&
++            ((extraAnim->flags & MENU_ANIM_FLAG_WEAPON_CONFIRMED) == 0)) {
++            extraAnim->flags |= MENU_ANIM_FLAG_CHAR_CONFIRMED | MENU_ANIM_FLAG_WEAPON_CONFIRMED |
++                                MENU_ANIM_FLAG_P2_WEAPON_CUE;
++            /* Boss/Katze native weapon type, not Katana. */
++            gSelectWeaponSlotP2 = BossWeaponSlotForCharacterSlot(gSelectCharIndex[1]);
++            /* combat_state.c uses gBossDefaultWeapons[id - FIGHTER_PLAYABLE_ID_COUNT]. */
++        }
++    }
++
+-    if (gSelectGameMode == SELECT_MODE_VS_KATZE) {
++#ifdef TARGET_PC
++    if (!PC_EXTRAS &&
++#endif
++        gSelectGameMode == SELECT_MODE_VS_KATZE) {
+         if (gSelectCharIndex[0] == SELECT_SLOT_KATZE) {
+             if ((gSelectAnimations[MENU_ANIM_SLOT_P1].flags &
+@@ -1030,7 +1171,11 @@
+         break;
+     case SELECT_CAM_P1_WEAPON:
+         if (gSelectAnimations[MENU_ANIM_SLOT_P1].clipIndex == SELECT_CLIP_P1_TAKE_WEAPON) {
+-            if (gSelectTwoPlayer == 0 || gSelectCharIndex[1] == SELECT_SLOT_KATZE) {
++            if (
++#ifdef TARGET_PC
++            PC_EXTRAS ? (gSelectTwoPlayer == 0 || gSelectCharIndex[1] == SELECT_SLOT_KATZE) :
++#endif
++            (gSelectTwoPlayer == 0 || gSelectCharIndex[1] == SELECT_SLOT_KATZE)) {
+                 gSelectCamSegmentFrame[0] = 0;
+                 gSelectCamPhase[0] = SELECT_CAM_1P_OUTRO_WAIT;
+                 gSelectCamSegment++;
+@@ -1047,8 +1192,14 @@
+         }
+         break;
+     case SELECT_CAM_P2_WEAPON:
+-        if (gSelectAnimations[MENU_ANIM_SLOT_P2].clipIndex == SELECT_CLIP_P2_TAKE_WEAPON) {
+-            advance = 1;
++        if (
++#ifdef TARGET_PC
++            PC_EXTRAS ?
++                (gSelectAnimations[MENU_ANIM_SLOT_P2].clipIndex == SELECT_CLIP_P2_TAKE_WEAPON ||
++                 gSelectAnimations[MENU_ANIM_SLOT_P2].step >= SELECT_P2_STEP_WAIT_HOST) :
++#endif
++            (gSelectAnimations[MENU_ANIM_SLOT_P2].clipIndex == SELECT_CLIP_P2_TAKE_WEAPON)) {
++            advance = 1; /* take-weapon completed */
+         }
+         break;
+     case SELECT_CAM_2P_OUTRO_WAIT:
+@@ -1087,12 +1238,36 @@
+     RebuildLightDirectionMatrix(&gLightSlots[LIGHT_SLOT_P1]);
+     RebuildLightDirectionMatrix(&gLightSlots[LIGHT_SLOT_P2]);
+     if (gSelectPhase < SELECT_PHASE_STAGE) {
+-        if (gSelectCharIndex[0] != SELECT_SLOT_KATZE) {
++#ifdef TARGET_PC
++        if (PC_EXTRAS && BossNativeWeaponMeshForPlayer(0) >= 0 &&
++            ((gSelectAnimations[MENU_ANIM_SLOT_P1].flags & MENU_ANIM_FLAG_WEAPON_CONFIRMED) != 0)) {
++            struct SceneNode *hand = &gSelectFighterParts[0][FIGHTER_NODE_RIGHT_HAND];
++            hand->modelSlot = MODEL_SLOT_P1_FIGHTER;
++            hand->meshIndex = BossNativeWeaponMeshForPlayer(0);
++        }
++#endif
++#ifdef TARGET_PC
++        if (PC_EXTRAS && BossNativeWeaponMeshForPlayer(1) >= 0 &&
++            ((gSelectAnimations[MENU_ANIM_SLOT_P2].flags & MENU_ANIM_FLAG_WEAPON_CONFIRMED) != 0)) {
++            struct SceneNode *hand = &gSelectFighterParts[1][FIGHTER_NODE_RIGHT_HAND];
++            hand->modelSlot = MODEL_SLOT_P2_FIGHTER;
++            hand->meshIndex = BossNativeWeaponMeshForPlayer(1);
++        }
++#endif
++        if (
++#ifdef TARGET_PC
++            PC_EXTRAS ? 1 :
++#endif
++            gSelectCharIndex[0] != SELECT_SLOT_KATZE) {
+             UpdateAndEnqueueFighterPose(MENU_ANIM_SLOT_P1, FIGHTER_POSE_MODE_MENU_SHOWCASE, &position.vx,
+                                         (PoseAngles *)&rotation, 0, 0);
+         }
+         if (gSelectTwoPlayer != 0) {
+-            if (gSelectCharIndex[1] != -1 && gSelectCharIndex[1] != SELECT_SLOT_KATZE) {
++            if (
++#ifdef TARGET_PC
++                PC_EXTRAS ? (gSelectCharIndex[1] != -1) :
++#endif
++                (gSelectCharIndex[1] != -1 && gSelectCharIndex[1] != SELECT_SLOT_KATZE)) {
+                 UpdateAndEnqueueFighterPose(MENU_ANIM_SLOT_P2, FIGHTER_POSE_MODE_MENU_SHOWCASE, &position.vx,
+                                             (PoseAngles *)&rotation, 0, 0);
+             }
+@@ -1131,6 +1306,11 @@
+         do {
+             shown = 1;
+             weaponNode = &gSelectWeaponNodes[player];
++#ifdef TARGET_PC
++            if (PC_EXTRAS && gSelectCharIndex[player] >= SELECT_SLOT_KATZE) {
++                shown = 0; /* Katze + bosses do not take a weapon on the select screen. */
++            }
++#endif
+             switch (gSelectWeaponAttach[player]) {
+             default:
+                 shown = 0;
+@@ -1280,6 +1460,11 @@
+                 break;
+             case MENU_ANIM_OP_PLAY_CHAR_CLIP:
+                 value = GetFighterCharacterId(slot);
++#ifdef TARGET_PC
++                if (PC_EXTRAS && value >= PLAYABLE_CHARACTER_COUNT) {
++                    if (value == 14) { value = 2; /* Katze */ }
++                }
++#endif
+                 if (value >= PLAYABLE_CHARACTER_COUNT * 2) {
+                     anim->duration = MENU_ANIM_DURATION_HOLD;
+                     anim->startFrame = 0;
+@@ -1345,6 +1530,18 @@
+                 anim->step++;
+                 break;
+             }
++        } else if (
++#ifdef TARGET_PC
++            PC_EXTRAS &&
++#endif
++            ((slot == MENU_ANIM_SLOT_P1 && cmd == SELECT_CLIP_P1_TAKE_WEAPON) ||
++             (slot == MENU_ANIM_SLOT_P2 && cmd == SELECT_CLIP_P2_TAKE_WEAPON)) &&
++            (unsigned int)gSelectCharIndex[slot] >= SELECT_SLOT_KATZE) {
++            /* Katze + bosses already have their original weapon; skip only the take-weapon clip. */
++            anim->script++;
++            anim->step++;
++            anim->duration = MENU_ANIM_DURATION_HOLD;
++            running = 0;
+         } else {
+             anim->clipIndex = cmd;
+             anim->startFrame = gMenuAnimClips[cmd].startFrame;
+@@ -1360,36 +1557,132 @@
+     }
+ }
+ 
++
++/* Original unarmed hand meshes in each fighter's own DATA0 .DAT, discovered from
++ * ApplyPosePartOverrides' (meshIndex, boneIndex) stream. Katze fuses the right hand
++ * into the gun mesh, so the right bone reuses her own left-hand mesh (an open hand,
++ * no weapon); match keeps the fused gun. Shared SELECT_HAND_MODEL_SLOT hands are
++ * only a safe fallback. */
++static void BindFighterHands(struct SceneNode *parts, int rawModelId, int fighterModelSlot)
++{
++    int rightMesh;
++    int leftMesh;
++    int hideRight;
++    int handModelSlot;
++    int meshCount;
++    int fallbackMesh;
++
++    rightMesh = -1;
++    leftMesh = -1;
++    hideRight = 0;
++    switch (rawModelId) {
++    case 14: rightMesh = 14; leftMesh = 14; break; /* Katze M14 */
++    default: break;
++    }
++    if (rawModelId >= 12 && rawModelId <= 17) {
++        handModelSlot = fighterModelSlot;
++        meshCount = (unsigned int)handModelSlot < MODEL_TABLE_COUNT ? gModelTableCounts[handModelSlot] : 0;
++        if ((unsigned int)leftMesh < (unsigned int)meshCount && gModelTables[handModelSlot] != 0 &&
++            gModelTables[handModelSlot][leftMesh] != 0) {
++            parts[FIGHTER_NODE_LEFT_HAND].modelSlot = handModelSlot;
++            parts[FIGHTER_NODE_LEFT_HAND].meshIndex = leftMesh;
++            if (hideRight) {
++                parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = SCENE_MESH_NONE;
++            } else if ((unsigned int)rightMesh < (unsigned int)meshCount &&
++                       gModelTables[handModelSlot][rightMesh] != 0) {
++                parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = handModelSlot;
++                parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = rightMesh;
++            } else {
++                parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = SCENE_MESH_NONE;
++            }
++            return;
++        }
++    }
++
++    /* Safe fallback: shared open-hand meshes, with strict table bounds. */
++    handModelSlot = SELECT_HAND_MODEL_SLOT;
++    fallbackMesh = (rawModelId % PLAYABLE_CHARACTER_COUNT) * 2;
++    meshCount = (unsigned int)handModelSlot < MODEL_TABLE_COUNT ? gModelTableCounts[handModelSlot] : 0;
++    if ((unsigned int)(fallbackMesh + 1) < (unsigned int)meshCount && gModelTables[handModelSlot] != 0 &&
++        gModelTables[handModelSlot][fallbackMesh] != 0 && gModelTables[handModelSlot][fallbackMesh + 1] != 0) {
++        parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = handModelSlot;
++        parts[FIGHTER_NODE_LEFT_HAND].modelSlot = handModelSlot;
++        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = fallbackMesh;
++        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = fallbackMesh + 1;
++    } else {
++        /* Never leave an invalid mesh/model slot for cloth or render. */
++        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = SCENE_MESH_NONE;
++        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = SCENE_MESH_NONE;
++    }
++}
++
+ int ReloadSelectFighterModels(int reloadP1, int reloadP2)
+ {
+-    int handMesh;
+     int modelId;
++    int needCd;
++    int rawModelId;
++    int tableCount;
+     struct SceneNode *parts;
+ 
+     if (reloadP1 || (reloadP2 && gSelectTwoPlayer))
+         DrawSync(0);
+ 
+-    if (reloadP1 && gSelectCharIndex[0] != SELECT_SLOT_KATZE) {
+-        modelId = gSelectSlotToCharacter[gSelectCharIndex[0]];
+-        modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++#ifdef TARGET_PC
++    if (!PC_EXTRAS) {
++        int handMesh;
++
++        if (reloadP1 && gSelectCharIndex[0] != SELECT_SLOT_KATZE) {
++            modelId = gSelectSlotToCharacter[gSelectCharIndex[0]];
++            modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++            parts = gSelectFighterParts[0] = LoadSingleFighterSlot(0, modelId, WEAPON_ID_NONE, 0, 0, 0);
++            parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
++            parts[FIGHTER_NODE_LEFT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
++            handMesh = (modelId % PLAYABLE_CHARACTER_COUNT) * 2;
++            parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = handMesh;
++            parts[FIGHTER_NODE_LEFT_HAND].meshIndex = handMesh + 1;
++        }
++
++        if (reloadP2 && gSelectTwoPlayer && gSelectCharIndex[1] != SELECT_SLOT_KATZE) {
++            modelId = gSelectSlotToCharacter[gSelectCharIndex[1]];
++            modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++            parts = gSelectFighterParts[1] = LoadSingleFighterSlot(1, modelId, WEAPON_ID_NONE, 0, 0, 0);
++            parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
++            parts[FIGHTER_NODE_LEFT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
++            handMesh = (modelId % PLAYABLE_CHARACTER_COUNT) * 2;
++            parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = handMesh;
++            parts[FIGHTER_NODE_LEFT_HAND].meshIndex = handMesh + 1;
++        }
++        return;
++    }
++#endif
++
++    tableCount = sizeof(gSelectSlotToCharacter) / sizeof(gSelectSlotToCharacter[0]);
++    if (reloadP1 && (unsigned int)gSelectCharIndex[0] < (unsigned int)tableCount) {
++        rawModelId = gSelectSlotToCharacter[gSelectCharIndex[0]];
++        modelId = rawModelId;
++        if (modelId < PLAYABLE_CHARACTER_COUNT)
++            modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++        needCd = FindCachedResourceIndex(modelId) < 0;
++        if (needCd) StopAndWaitCdIdle();
+         parts = gSelectFighterParts[0] = LoadSingleFighterSlot(0, modelId, WEAPON_ID_NONE, 0, 0, 0);
+-        parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
+-        parts[FIGHTER_NODE_LEFT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
+-        handMesh = (modelId % PLAYABLE_CHARACTER_COUNT) * 2;
+-        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = handMesh;
+-        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = handMesh + 1;
+-    }
+-
+-    if (reloadP2 && gSelectTwoPlayer && gSelectCharIndex[1] != SELECT_SLOT_KATZE) {
+-        modelId = gSelectSlotToCharacter[gSelectCharIndex[1]];
+-        modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++        if (needCd) StartXaTrack(XA_TRACK_SELECT);
++        BindFighterHands(parts, rawModelId, MODEL_SLOT_P1_FIGHTER);
++    }
++
++    if (reloadP2 && gSelectTwoPlayer && (unsigned int)gSelectCharIndex[1] < (unsigned int)tableCount) {
++        rawModelId = gSelectSlotToCharacter[gSelectCharIndex[1]];
++        modelId = rawModelId;
++        if (modelId < PLAYABLE_CHARACTER_COUNT)
++            modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++        needCd = FindCachedResourceIndex(modelId) < 0;
++        if (needCd) StopAndWaitCdIdle();
+         parts = gSelectFighterParts[1] = LoadSingleFighterSlot(1, modelId, WEAPON_ID_NONE, 0, 0, 0);
+-        parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
+-        parts[FIGHTER_NODE_LEFT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
+-        handMesh = (modelId % PLAYABLE_CHARACTER_COUNT) * 2;
+-        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = handMesh;
+-        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = handMesh + 1;
++        if (needCd) StartXaTrack(XA_TRACK_SELECT);
++        BindFighterHands(parts, rawModelId, MODEL_SLOT_P2_FIGHTER);
+     }
+ }
+ 
+--- a/src/select_ui.c
++++ b/src/select_ui.c
+@@ -28,7 +28,17 @@
+ static int gWeaponStampShakeP1;
+ static int gWeaponStampShakeP2;
+ 
+-#define SELECT_CHAR_SLOT_COUNT      6
++#define SELECT_CHAR_SLOT_COUNT          7 /* storage maximum */
++#define SELECT_CHAR_SLOT_COUNT_VANILLA  6
++#ifdef TARGET_PC
++static int SelectCharSlotCount(void)
++{
++    if (PC_EXTRAS) return SELECT_CHAR_SLOT_COUNT;
++    return SELECT_CHAR_SLOT_COUNT_VANILLA;
++}
++#else
++#define SelectCharSlotCount() SELECT_CHAR_SLOT_COUNT_VANILLA
++#endif
+ #define SELECT_CPU_SLOT_OFFSET      7
+ #define SELECT_SLOT_CONFIRMED       1
+ #define SELECT_SLOT_HIDDEN          0xffff
+@@ -132,6 +142,7 @@
+         { 320, 152, 100, 57 },
+         { 416, 152, 100, 57 },
+         { 512, 152, 100, 57 },
++        { 32, 212, 100, 28 },
+     },
+ };
+ 
+@@ -210,12 +221,8 @@
+ };
+ 
+ SelectSlotPos gCharSelectSlotPositions[SELECT_CHAR_SLOT_COUNT] = {
+-    { 32, 152 },
+-    { 128, 152 },
+-    { 224, 152 },
+-    { 320, 152 },
+-    { 416, 152 },
+-    { 512, 152 },
++    { 32, 152 }, { 128, 152 }, { 224, 152 }, { 320, 152 }, { 416, 152 }, { 512, 152 },
++    { 32, 212 },
+ };
+ 
+ TexturedRectEntry gWeaponSelectTitleSprites[2] = {
+@@ -619,6 +626,7 @@
+ char *gCharacterNameLabels[SELECT_CHAR_SLOT_COUNT] = {
+     "#X#Y#FRED SHADOW", "#X#Y#FTATSUMI", "#X#Y#FMIKADO",
+     "#X#Y#FBLACK LOTUS", "#X#Y#FUTSUSEMI", "#X#Y#FKANNUKI",
++    "#X#Y#FKATZE",
+ };
+ #endif
+ 
+@@ -678,7 +686,7 @@
+         if (brightness >= 0x100) {
+             brightness = 0xff;
+         }
+-        if (cursorState != SELECT_SLOT_HIDDEN && (unsigned int)leftArg < SELECT_CHAR_SLOT_COUNT) {
++        if (cursorState != SELECT_SLOT_HIDDEN && (unsigned int)leftArg < SelectCharSlotCount()) {
+             gCharSelectP1CursorSprite[0].texture.r = gCharSelectP1CursorSprite[0].texture.g =
+                 gCharSelectP1CursorSprite[0].texture.b = brightness;
+             gCharSelectP1CursorSprite[0].x = gCharSelectSlotPositions[leftArg].x;
+@@ -715,7 +723,7 @@
+             brightness = 0xff;
+         }
+         if (cursorState != SELECT_SLOT_HIDDEN) {
+-            if ((unsigned int)rightArg < SELECT_CHAR_SLOT_COUNT) {
++            if ((unsigned int)rightArg < SelectCharSlotCount()) {
+                 gCharSelectP2CursorSprites[0].texture.r = gCharSelectP2CursorSprites[0].texture.g =
+                     gCharSelectP2CursorSprites[0].texture.b = gCharSelectP2CursorSprites[1].texture.r =
+                         gCharSelectP2CursorSprites[1].texture.g = gCharSelectP2CursorSprites[1].texture.b = brightness;
+@@ -728,7 +736,7 @@
+                 DrawFormattedText(gCharacterNameLabels[rightArg],
+                                   SELECT_CHAR_NAME_P2_X, SELECT_CHAR_NAME_Y, SELECT_CHAR_NAME_FONT_BANK);
+ #endif
+-            } else if ((unsigned int)(rightArg - SELECT_CPU_SLOT_OFFSET) < SELECT_CHAR_SLOT_COUNT) {
++            } else if ((unsigned int)(rightArg - SELECT_CPU_SLOT_OFFSET) < SelectCharSlotCount()) {
+                 gCharSelectCpuCursorSprites[0].texture.r = gCharSelectCpuCursorSprites[0].texture.g =
+                     gCharSelectCpuCursorSprites[0].texture.b = gCharSelectCpuCursorSprites[1].texture.r =
+                         gCharSelectCpuCursorSprites[1].texture.g = gCharSelectCpuCursorSprites[1].texture.b =
+@@ -752,6 +760,7 @@
+         DrawTexturedRectList(gCharPortraitBlackLotusSprite, 0, 0, SELECT_OT_FOREGROUND);
+         DrawTexturedRectList(gCharPortraitUtsusemiSprite, 0, 0, SELECT_OT_FOREGROUND);
+         DrawTexturedRectList(gCharPortraitKannukiSprite, 0, 0, SELECT_OT_FOREGROUND);
++        gCharSelectSlotFrameSprites.countAndFlags = (int)(TEXTURED_RECT_LAST_GROUP | SelectCharSlotCount());
+         DrawTexturedRectList(&gCharSelectSlotFrameSprites, 0, 0, SELECT_OT_FOREGROUND);
+         break;
+ 

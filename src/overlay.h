@@ -13,12 +13,14 @@
 
 /* What the host is running, for what the menu may change and what waits for a restart. */
 typedef struct OverlayContext {
-    int vulkan;         /* the Vulkan renderer is running (scale and vsync apply) */
-    int online;         /* in an online match: the frame rate is the match's */
-    int runningAspect;  /* SETTINGS_ASPECTS index the session started with */
+    int hardware;         /* a GPU renderer (Vulkan or OpenGL) is running: scale and picture settings apply */
+    int rendererRunning;  /* SETTINGS_RENDERER_VULKAN, _OPENGL or _SOFTWARE */
+    int rendererStarted;  /* the renderer the session started with (after DOJO_RENDERER / DOJO_HIDDEN) */
+    int rendererFailed;   /* that asked for a GPU renderer and software is what runs */
+    int online;           /* in an online match: the frame rate is the match's */
+    int runningAspect;    /* SETTINGS_ASPECTS index the session started with */
     int displayW, displayH; /* the display an "auto" aspect follows, if the session runs with one */
-    int runningSoftware;
-    int displayHz;      /* the display's refresh, for "auto" */
+    int displayHz;        /* the display's refresh, for "auto" */
     int ticksPerFrame;  /* the simulation's current rate */
 } OverlayContext;
 
@@ -31,6 +33,7 @@ typedef enum OverlayChange {
     OVERLAY_CHANGE_VOLUME,
     OVERLAY_CHANGE_RULES,
     OVERLAY_CHANGE_PICTURE, /* the downsampling or the CRT look */
+    OVERLAY_CHANGE_JUKEBOX, /* custom music on/off, its volume or shuffle */
     OVERLAY_CHANGE_QUIT,
 } OverlayChange;
 
@@ -40,6 +43,8 @@ void OverlayUpdateContext(const OverlayContext *context);
 int OverlayHandleEvent(const SDL_Event *e);
 int OverlayIsOpen(void);
 void OverlayOpen(void);
+/* A short-lived top-left message (the toast): the host jukebox calls this when a custom track starts. */
+void OverlayToast(const char *text);
 /* Counts a presented picture, for the frame counter. */
 void OverlayFramePresented(void);
 /* The overlay's picture, OVERLAY_WIDTH x OVERLAY_HEIGHT RGBA bytes (R first), or NULL when there is nothing

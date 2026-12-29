@@ -1,0 +1,208 @@
+--- a/src/cd.c
++++ b/src/cd.c
+@@ -2,7 +2,17 @@
+  * The CD-ROM driver: file reads checked sector by sector in the data-ready callback, XA and
+  * CD-DA audio streaming with CdMix fades and recovery from an opened shell, and the disc's file table.
+  */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <sys/types.h>
++#ifdef TARGET_PC
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <pthread.h>
++#endif
++#endif
+ #include <libcd.h>
+ #include <libetc.h>
+ #include <libsnd.h>
+@@ -1467,6 +1477,146 @@
+ };
+ #endif
+ 
++#ifdef TARGET_PC
++
++/* PC-only persistent reads of non-streaming disc files. This cache is separate from
++ * PSX RAM, VRAM, gCachedResource*, .bss$sim, XA, and movie playback. */
++#define FAST_LOAD_RAW_SECTOR_SIZE 2352
++#define FAST_LOAD_SECTOR_PAYLOAD 2048
++#define FAST_LOAD_RAW_SECTOR_DATA_OFFSET 24
++
++typedef struct FastLoadFile {
++    int fileId;
++    unsigned int size;
++    unsigned char *data;
++    struct FastLoadFile *next;
++} FastLoadFile;
++
++static FastLoadFile *sFastLoadFiles __attribute__((section(".bss")));
++#ifdef _WIN32
++static SRWLOCK sFastLoadLock __attribute__((section(".bss"))) = SRWLOCK_INIT;
++static void FastLoadLock(void) { AcquireSRWLockExclusive(&sFastLoadLock); }
++static void FastLoadUnlock(void) { ReleaseSRWLockExclusive(&sFastLoadLock); }
++#else
++static pthread_mutex_t sFastLoadLock __attribute__((section(".bss"))) = PTHREAD_MUTEX_INITIALIZER;
++static void FastLoadLock(void) { pthread_mutex_lock(&sFastLoadLock); }
++static void FastLoadUnlock(void) { pthread_mutex_unlock(&sFastLoadLock); }
++#endif
++
++const char *HostDiscPath(void);
++
++static int FastLoadCanCacheFile(int fileId)
++{
++    if (fileId < 0)
++        return 0;
++    return fileId < gCdCategoryFirstFile[CD_CATEGORY_XA]; /* DATA + MOTION + SOUND only */
++}
++
++static FastLoadFile *FastLoadFind(int fileId) /* caller holds sFastLoadLock */
++{
++    FastLoadFile *entry;
++
++    for (entry = sFastLoadFiles; entry != 0; entry = entry->next) {
++        if (entry->fileId == fileId)
++            return entry;
++    }
++    return 0;
++}
++
++int CdFileContentsCached(int fileId)
++{
++    int cached;
++
++    if (!FastLoadCanCacheFile(fileId))
++        return 0;
++    FastLoadLock();
++    cached = FastLoadFind(fileId) != 0;
++    FastLoadUnlock();
++    return cached;
++}
++
++static int FastLoadReadRawSectors(int fileId, unsigned char *dest)
++{
++    FILE *disc;
++    unsigned char raw[FAST_LOAD_RAW_SECTOR_SIZE];
++    unsigned int size = gCdFileTable[fileId].size;
++    unsigned int remaining = size;
++    unsigned int take;
++    int firstSector = CdPosToInt(&gCdFileTable[fileId].location);
++    int sectorIndex = 0;
++    int ok = 0;
++
++    if (size == 0)
++        return 1;
++    if (firstSector < 0)
++        return 0;
++    disc = fopen(HostDiscPath(), "rb");
++    if (disc == 0)
++        return 0;
++    while (remaining != 0) {
++        take = remaining > FAST_LOAD_SECTOR_PAYLOAD ? FAST_LOAD_SECTOR_PAYLOAD : remaining;
++        if (fseek(disc, (long)(firstSector + sectorIndex) * FAST_LOAD_RAW_SECTOR_SIZE, SEEK_SET) != 0)
++            goto done;
++        if (fread(raw, 1, FAST_LOAD_RAW_SECTOR_SIZE, disc) != FAST_LOAD_RAW_SECTOR_SIZE)
++            goto done;
++        memcpy(dest, raw + FAST_LOAD_RAW_SECTOR_DATA_OFFSET, take);
++        dest += take;
++        remaining -= take;
++        sectorIndex++;
++    }
++    ok = 1;
++done:
++    fclose(disc);
++    return ok;
++}
++
++int ReadCdFileSyncFast(int fileId, void *dest)
++{
++    FastLoadFile *entry;
++    FastLoadFile *newEntry;
++    unsigned char *data;
++    unsigned int size;
++
++    if (dest == 0 || !FastLoadCanCacheFile(fileId))
++        return 0;
++
++    FastLoadLock();
++    entry = FastLoadFind(fileId);
++    if (entry != 0) {
++        memcpy(dest, entry->data, entry->size);
++        FastLoadUnlock();
++        return 1;
++    }
++
++    size = gCdFileTable[fileId].size;
++    data = (unsigned char *)malloc(size != 0 ? size : 1);
++    if (data == 0) {
++        FastLoadUnlock();
++        return 0;
++    }
++    if (!FastLoadReadRawSectors(fileId, data)) {
++        free(data);
++        FastLoadUnlock();
++        return 0;
++    }
++    newEntry = (FastLoadFile *)malloc(sizeof(*newEntry));
++    if (newEntry == 0) {
++        free(data);
++        FastLoadUnlock();
++        return 0;
++    }
++    newEntry->fileId = fileId;
++    newEntry->size = size;
++    newEntry->data = data;
++    newEntry->next = sFastLoadFiles;
++    sFastLoadFiles = newEntry;
++    memcpy(dest, data, size);
++    FastLoadUnlock();
++    return 1;
++}
++
++#endif
++
+ int StartCdFileRead(int handle, void *buffer)
+ {
+     CdFileEntry *file;
+--- a/include/cd.h
++++ b/include/cd.h
+@@ -119,6 +119,10 @@
+ void UpdateCdSubsystem(void);
+ int IsCdIdle(void);
+ int StartCdFileRead(int handle, void *buffer);
++#ifdef TARGET_PC
++int ReadCdFileSyncFast(int fileId, void *dest);
++int CdFileContentsCached(int fileId);
++#endif
+ int ResolveCdFileHandle(int category, int index);
+ int GetCdFileSize(int handle);
+ int WaitCdIdle(void);
+--- a/src/asset_load.c
++++ b/src/asset_load.c
+@@ -164,6 +164,10 @@
+ 
+ int ReadCdFileSync(int fileId, void *dest)
+ {
++#ifdef TARGET_PC
++    if (ReadCdFileSyncFast(fileId, dest))
++        return 1;
++#endif
+     WaitCdIdle();
+     StartCdFileRead(fileId, dest);
+     return WaitCdIdle();
+
+--- a/src/cd.c
++++ b/src/cd.c
+@@ -1589,6 +1589,14 @@
+ int StartXaTrack(int track)
+ {
+     int handle;
++#ifdef TARGET_PC
++    /* Do not restart XA when it was never stopped, or is already running. */
++    if (gCdDrive.stream.state >= CD_STREAM_AUDIO_SETMODE &&
++        gCdDrive.stream.state <= CD_STREAM_AUDIO_STOP_WAIT)
++        return 1;
++#endif
+ 
+     handle = ResolveCdFileHandle(CD_CATEGORY_XA, track >> 2);

@@ -1,0 +1,435 @@
+--- a/include/cd.h
++++ b/include/cd.h
+@@ -119,6 +119,8 @@
+ void UpdateCdSubsystem(void);
+ int IsCdIdle(void);
+ int StartCdFileRead(int handle, void *buffer);
++int StartCdFileRangeRead(int handle, int sectorCount, void *buffer);
++int GetCdFileStartSector(int handle);
+ int ResolveCdFileHandle(int category, int index);
+ int GetCdFileSize(int handle);
+ int WaitCdIdle(void);
+--- a/include/asset_load.h
++++ b/include/asset_load.h
+@@ -24,6 +24,7 @@
+ void ClearCachedResources(void);
+ int *LoadResourceGroup(int group, int *dest);
+ int FindCachedResourceIndex(int resourceId);
++int LoadResourceRange(int firstId, int lastId, unsigned char *buffer, unsigned int capacity);
+ const void *GetCachedResourceBase(int resourceId);
+ unsigned int GetCachedResourceSize(int resourceId);
+ 
+--- a/include/select_scene.h
++++ b/include/select_scene.h
+@@ -35,6 +35,8 @@
+ MATRIX **GetSelectAuxMatrixTable(void);
+ void ApplyMenuShowcasePose(int slot, struct SceneNode *parts);
+ void FinalizeCharacterWeaponSelect(int *p1CharacterId, int *p2CharacterId, int *p1WeaponId, int *p2WeaponId);
++int ToggleSelectOppositeCostume(int side);
++int SelectFighterModelId(int side, int characterId, int costumeBank);
+ int GetSelectedStageIndex(void);
+ void SetDefaultSelectIndices(int characterId, int weaponId);
+ unsigned int *LoadSelectAuxModel(unsigned int *cursor);
+--- a/src/cd.c
++++ b/src/cd.c
+@@ -1486,6 +1486,30 @@
+     return 1;
+ }
+ 
++int GetCdFileStartSector(int handle)
++{
++    return CdPosToInt(&gCdFileTable[(short)handle].location);
++}
++
++/* Reads a contiguous run of sectors beginning at `handle`'s first sector, so files that lie next
++ * to each other on the disc take one command's setup instead of one each. */
++int StartCdFileRangeRead(int handle, int sectorCount, void *buffer)
++{
++    CdFileEntry *file;
++
++    if (gCdDrive.stream.state != CD_STREAM_IDLE)
++        return 0;
++
++    file = &gCdFileTable[(short)handle];
++    gCdDrive.stream.handle = handle;
++    gCdDrive.stream.startLoc = &file->location;
++    gCdDrive.stream.dest = buffer;
++    gCdDrive.stream.stopRequested = 0;
++    gCdDrive.stream.state = CD_STREAM_READ_SETMODE;
++    gCdDrive.stream.sectorCount = sectorCount;
++    return 1;
++}
++
+ int ResolveCdFileHandle(int category, int index)
+ {
+     return gCdCategoryFirstFile[category] + index;
+--- a/src/menu_state.c
++++ b/src/menu_state.c
+@@ -367,6 +367,11 @@
+ #endif
+             padInput.confirm[i] = (gPadState.pressed & (MENU_CONFIRM << shift)) != 0;
+ #ifdef TARGET_PC
++            if (PC_EXTRAS && (gPadState.pressed & (PADRleft << shift)) != 0) {
++                ToggleSelectOppositeCostume(i);   /* Square / Parry: other costume */
++            }
++#endif
++#ifdef TARGET_PC
+             /* Not in Link mode or an online match, whose machines must see the same choices. */
+             gSelectCancel[i] = gPlayMode != PLAY_MODE_LINK && !NetplayOnlineSimulation() &&
+                                (gPadState.pressed & (MENU_CANCEL << shift)) != 0;
+@@ -399,7 +404,7 @@
+         }
+         FinalizeCharacterWeaponSelect(&p1SelectedChar, &p2SelectedChar, &p1SelectedWeapon, &p2SelectedWeapon);
+         i = 1 - gCharSelectLayout;
+-        gSelectedFighter[0] = (short)(p1SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++        gSelectedFighter[0] = (short)SelectFighterModelId(0, p1SelectedChar, i);
+         gSelectedWeapon[0] = p1SelectedWeapon;
+         if (gPlayMode == PLAY_MODE_STORY) {
+             if (gStoryChallengerActive == 0) {
+@@ -407,7 +412,7 @@
+                 gGameState = GAME_STATE_INIT_STORY_PROLOGUE;
+             } else {
+                 gGameState = GAME_STATE_INIT_COMBAT;
+-                gSelectedFighter[1] = (short)(p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++                gSelectedFighter[1] = (short)SelectFighterModelId(1, p2SelectedChar, i);
+                 gSelectedWeapon[1] = p2SelectedWeapon;
+             }
+         } else if (gPlayMode == PLAY_MODE_SLASH) {
+@@ -420,7 +425,7 @@
+         } else if (gPlayMode == PLAY_MODE_PRACTICE) {
+             int stage;
+ 
+-            gSelectedFighter[1] = (short)(p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++            gSelectedFighter[1] = (short)SelectFighterModelId(1, p2SelectedChar, i);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+             stage = gPracticeStageSelectTable[GetSelectedStageIndex()];
+             gGameState = GAME_STATE_INIT_COMBAT;
+@@ -448,12 +453,12 @@
+             gCurrentStageId = stage;
+             gPrevStageId = stage;
+             gGameState = GAME_STATE_INIT_COMBAT;
+-            gSelectedFighter[1] = (short)(p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++            gSelectedFighter[1] = (short)SelectFighterModelId(1, p2SelectedChar, i);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+         } else if (gPlayMode == PLAY_MODE_LINK) {
+             int stage;
+ 
+-            gSelectedFighter[1] = (short)(p2SelectedChar + i * PLAYABLE_CHARACTER_COUNT);
++            gSelectedFighter[1] = (short)SelectFighterModelId(1, p2SelectedChar, i);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+             stage = gLinkStageSelectTable[GetSelectedStageIndex()];
+             gGameState = GAME_STATE_INIT_COMBAT;
+--- a/src/resource_cache.c
++++ b/src/resource_cache.c
+@@ -3,12 +3,13 @@
+  * base and byte size remembered by resource id for later lookups.
+  */
+ #include "asset_load.h"
++#include "cd.h"
+ 
+ #define RESOURCE_GROUP_END       0xFF
+ #define RESOURCE_GROUP_COUNT     7
+ #define RESOURCE_GROUP_MAX_ITEMS 8
+-#define RESOURCE_CACHE_CAPACITY  10
++#define RESOURCE_CACHE_CAPACITY  24
+ 
+ static int gCachedResourceCount = 0;     /* files cached since the last clear */
+ int gResourceCacheUnusedWord = 0; /* 4 bytes; nothing reads or writes them */
+@@ -51,6 +52,34 @@
+     return dest;
+ }
+ 
++/* Caches `firstId`..`lastId` from one contiguous disc read. Their sectors need not be adjacent;
++ * each file's base is found from its own location in the disc table. */
++int LoadResourceRange(int firstId, int lastId, unsigned char *buffer, unsigned int capacity)
++{
++    int firstSector = GetCdFileStartSector(firstId);
++    int lastSector = GetCdFileStartSector(lastId);
++    int sectorCount = lastSector + (GetCdFileSize(lastId) + CD_SECTOR_SIZE - 1) / CD_SECTOR_SIZE - firstSector;
++    unsigned int spanBytes = sectorCount * CD_SECTOR_SIZE;
++    int id;
++
++    if (spanBytes > capacity)
++        return 0;
++    WaitCdIdle();
++    if (!StartCdFileRangeRead(firstId, sectorCount, buffer))
++        return 0;
++    WaitCdIdle();
++    for (id = firstId; id <= lastId; id++) {
++        int offset = (GetCdFileStartSector(id) - firstSector) * CD_SECTOR_SIZE;
++        int *dest = (int *)(buffer + offset);
++        int byteCount = dest[dest[0] + 1];
++        gCachedResourceIds[gCachedResourceCount] = id;
++        gCachedResourceBases[gCachedResourceCount] = dest;
++        gCachedResourceSizes[gCachedResourceCount] = byteCount;
++        gCachedResourceCount++;
++    }
++    return spanBytes;
++}
++
+ int FindCachedResourceIndex(int resourceId)
+ {
+     int i;
+--- a/src/select_scene.c
++++ b/src/select_scene.c
+@@ -29,6 +29,7 @@
+ #include "gradient_bg.h"
+ #include "menu_state.h"
+ #include "asset_load.h"
++#include "cd.h"
+ #include "light_init.h"
+ #include "main.h"
+ #include "model_table.h"
+@@ -137,6 +138,8 @@
+ static unsigned char gSelectUnused[4]; /* 4 bytes; nothing reads or writes them */
+ static int gSelectUnreadFlag; /* written, never read */
+ static int gSelectCostumeBank;
++/* Square / Parry: per-side, per-character request for the other costume. */
++static int gSelectOppositeCostume[2][PLAYABLE_CHARACTER_COUNT];
+ static int gSelectTwoPlayer;
+ static int gSelectInitCount;
+ static int gSelectWeaponSlotP1;
+@@ -171,6 +174,17 @@
+ static int gDefaultSelection[2][2]; /* only [0] is used */
+ static struct MenuAnimState gSelectAnimations[MENU_ANIM_SLOT_COUNT];
+ 
++#ifdef TARGET_PC
++/* Character archives 0..17 hold both costume banks of every playable fighter, the story
++ * alternates, Katze and the five bosses: about 2.1 MB of disc span. Caching them once keeps
++ * browsing the select screen, switching characters and toggling costumes from reading the
++ * disc, which would stop the XA music for a synchronous read. */
++#define SELECT_CHAR_ARCHIVE_FIRST      0
++#define SELECT_CHAR_ARCHIVE_LAST       17
++#define SELECT_CHAR_ARCHIVE_CACHE_SIZE 0x220000
++static unsigned char sSelectCharArchiveCache[SELECT_CHAR_ARCHIVE_CACHE_SIZE] __attribute__((section(".bss")));
++#endif
++
+ char *InitCharacterSelectScene(int costumeLayout, int selectMode, char *mainCursor, struct SceneNode *workBuffer)
+ {
+     char *mainBase;
+@@ -185,6 +199,16 @@
+     int defaultCharacterSlot;
+     int defaultWeaponSlot;
+     unsigned long *poseStream;
++    int costumeSide;
++    int costumeCharacter;
++
++    /* Opposite-costume requests are per mode visit: returning to character select from a
++     * match must start from the regular costumes again. */
++    for (costumeSide = 0; costumeSide < 2; costumeSide++) {
++        for (costumeCharacter = 0; costumeCharacter < PLAYABLE_CHARACTER_COUNT; costumeCharacter++) {
++            gSelectOppositeCostume[costumeSide][costumeCharacter] = 0;
++        }
++    }
+ 
+     gSelectAuxParts = workBuffer;
+     gSelectAuxShadows = workBuffer + SELECT_AUX_PART_COUNT;
+@@ -211,6 +235,10 @@
+         TriggerDebugTrap();
+     }
+     ClearCachedResources();
++#ifdef TARGET_PC
++    LoadResourceRange(SELECT_CHAR_ARCHIVE_FIRST, SELECT_CHAR_ARCHIVE_LAST,
++                      sSelectCharArchiveCache, SELECT_CHAR_ARCHIVE_CACHE_SIZE);
++#endif
+     mainCursor = (char *)LoadResourceGroup(
+         gSelectCostumeBank == 0 ? RESOURCE_GROUP_SELECT_VS_MAIN : RESOURCE_GROUP_SELECT_STORY_MAIN,
+         (int *)mainCursor);
+@@ -1360,36 +1388,131 @@
+     }
+ }
+ 
++
++/* Original unarmed hand meshes in each fighter's own DATA0 .DAT, discovered from
++ * ApplyPosePartOverrides' (meshIndex, boneIndex) stream. `right`/`left` are
++ * FIGHTER_JOINT_RIGHT_HAND/FIGHTER_JOINT_LEFT_HAND assignments. Shared
++ * SELECT_HAND_MODEL_SLOT hands are only a safe fallback. */
++static void BindFighterHands(struct SceneNode *parts, int rawModelId, int fighterModelSlot)
++{
++    int rightMesh;
++    int leftMesh;
++    int handModelSlot;
++    int meshCount;
++    int fallbackMesh;
++
++    rightMesh = -1;
++    leftMesh = -1;
++    switch (rawModelId) {
++    default: break;
++    }
++    handModelSlot = fighterModelSlot;
++    meshCount = (unsigned int)handModelSlot < MODEL_TABLE_COUNT ? gModelTableCounts[handModelSlot] : 0;
++    if ((unsigned int)rightMesh < (unsigned int)meshCount && (unsigned int)leftMesh < (unsigned int)meshCount &&
++        gModelTables[handModelSlot] != 0 && gModelTables[handModelSlot][rightMesh] != 0 &&
++        gModelTables[handModelSlot][leftMesh] != 0) {
++        parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = handModelSlot;
++        parts[FIGHTER_NODE_LEFT_HAND].modelSlot = handModelSlot;
++        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = rightMesh;
++        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = leftMesh;
++        return;
++    }
++
++    /* Safe fallback: shared open-hand meshes, with strict table bounds. */
++    handModelSlot = SELECT_HAND_MODEL_SLOT;
++    fallbackMesh = (rawModelId % PLAYABLE_CHARACTER_COUNT) * 2;
++    meshCount = (unsigned int)handModelSlot < MODEL_TABLE_COUNT ? gModelTableCounts[handModelSlot] : 0;
++    if ((unsigned int)(fallbackMesh + 1) < (unsigned int)meshCount && gModelTables[handModelSlot] != 0 &&
++        gModelTables[handModelSlot][fallbackMesh] != 0 && gModelTables[handModelSlot][fallbackMesh + 1] != 0) {
++        parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = handModelSlot;
++        parts[FIGHTER_NODE_LEFT_HAND].modelSlot = handModelSlot;
++        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = fallbackMesh;
++        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = fallbackMesh + 1;
++    } else {
++        /* Never leave an invalid mesh/model slot for cloth or render. */
++        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = SCENE_MESH_NONE;
++        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = SCENE_MESH_NONE;
++    }
++}
++
++int SelectFighterModelId(int side, int characterId, int costumeBank)
++{
++    int oppositeCostume;
++
++    oppositeCostume = 0;
++#ifdef TARGET_PC
++    if (PC_EXTRAS &&
++#endif
++        (unsigned int)side < 2 && characterId >= 0 && characterId < PLAYABLE_CHARACTER_COUNT) {
++        oppositeCostume = gSelectOppositeCostume[side][characterId];
++    }
++    if (characterId < PLAYABLE_CHARACTER_COUNT) {
++        return characterId + ((costumeBank ^ oppositeCostume) * PLAYABLE_CHARACTER_COUNT);
++    }
++    return characterId;
++}
++
++int ToggleSelectOppositeCostume(int side)
++{
++    int characterSlot;
++    int characterId;
++    int reloadP1;
++    int reloadP2;
++
++#ifdef TARGET_PC
++    if (!PC_EXTRAS) return 0;
++#endif
++    if (gSelectPhase != SELECT_PHASE_CHARACTER) return 0;
++    if (side < 0 || side > 1) return 0;
++    /* Training: once P1 has confirmed, P1's Square toggles the CPU dummy's costume. */
++    if (side == 0 && gSelectGameMode == SELECT_MODE_PRACTICE &&
++        (gSelectAnimations[0].flags & MENU_ANIM_FLAG_CHAR_CONFIRMED) != 0) {
++        side = 1;
++    }
++    if (side == 1 && !gSelectTwoPlayer && gSelectGameMode != SELECT_MODE_PRACTICE) return 0;
++    characterSlot = gSelectCharIndex[side];
++    if (characterSlot < 0 || characterSlot >= PLAYABLE_CHARACTER_COUNT) return 0;
++    if ((gSelectAnimations[side].flags & MENU_ANIM_FLAG_CHAR_CONFIRMED) != 0) return 0;
++    characterId = gSelectSlotToCharacter[characterSlot];
++    if (characterId < 0 || characterId >= PLAYABLE_CHARACTER_COUNT) return 0;
++    gSelectOppositeCostume[side][characterId] ^= 1;
++    reloadP1 = side == 0;
++    reloadP2 = side == 1;
++    DrawSync(0);
++    FreeFighterClothSlot(side);
++    ReloadSelectFighterModels(reloadP1, reloadP2);
++    SetFighterClothDirty(side, 1);
++    RebuildFighterClothIfDirty(side);
++    UpdateAllFighterCloth();
++    DrawSync(0);
++    PlayCharacterSelectSound(SELECT_SOUND_CURSOR);
++    return 1;
++}
++
+ int ReloadSelectFighterModels(int reloadP1, int reloadP2)
+ {
+-    int handMesh;
+     int modelId;
++    int rawModelId;
++    int tableCount;
++    int needCd;
+     struct SceneNode *parts;
+ 
+     if (reloadP1 || (reloadP2 && gSelectTwoPlayer))
+         DrawSync(0);
+ 
+-    if (reloadP1 && gSelectCharIndex[0] != SELECT_SLOT_KATZE) {
+-        modelId = gSelectSlotToCharacter[gSelectCharIndex[0]];
+-        modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++    tableCount = sizeof(gSelectSlotToCharacter) / sizeof(gSelectSlotToCharacter[0]);
++    if (reloadP1 && (unsigned int)gSelectCharIndex[0] < (unsigned int)tableCount) {
++        rawModelId = gSelectSlotToCharacter[gSelectCharIndex[0]];
++        modelId = rawModelId;
++        if (modelId < PLAYABLE_CHARACTER_COUNT)
++            modelId += (gSelectCostumeBank ^ gSelectOppositeCostume[0][rawModelId]) * PLAYABLE_CHARACTER_COUNT;
++        needCd = FindCachedResourceIndex(modelId) < 0;
++        if (needCd) StopAndWaitCdIdle();
+         parts = gSelectFighterParts[0] = LoadSingleFighterSlot(0, modelId, WEAPON_ID_NONE, 0, 0, 0);
+-        parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
+-        parts[FIGHTER_NODE_LEFT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
+-        handMesh = (modelId % PLAYABLE_CHARACTER_COUNT) * 2;
+-        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = handMesh;
+-        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = handMesh + 1;
+-    }
+-
+-    if (reloadP2 && gSelectTwoPlayer && gSelectCharIndex[1] != SELECT_SLOT_KATZE) {
+-        modelId = gSelectSlotToCharacter[gSelectCharIndex[1]];
+-        modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++        if (needCd) StartXaTrack(XA_TRACK_SELECT);
++        BindFighterHands(parts, rawModelId, MODEL_SLOT_P1_FIGHTER);
++    }
++
++    if (reloadP2 && gSelectTwoPlayer && (unsigned int)gSelectCharIndex[1] < (unsigned int)tableCount) {
++        rawModelId = gSelectSlotToCharacter[gSelectCharIndex[1]];
++        modelId = rawModelId;
++        if (modelId < PLAYABLE_CHARACTER_COUNT)
++            modelId += (gSelectCostumeBank ^ gSelectOppositeCostume[1][rawModelId]) * PLAYABLE_CHARACTER_COUNT;
++        needCd = FindCachedResourceIndex(modelId) < 0;
++        if (needCd) StopAndWaitCdIdle();
+         parts = gSelectFighterParts[1] = LoadSingleFighterSlot(1, modelId, WEAPON_ID_NONE, 0, 0, 0);
+-        parts[FIGHTER_NODE_RIGHT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
+-        parts[FIGHTER_NODE_LEFT_HAND].modelSlot = SELECT_HAND_MODEL_SLOT;
+-        handMesh = (modelId % PLAYABLE_CHARACTER_COUNT) * 2;
+-        parts[FIGHTER_NODE_RIGHT_HAND].meshIndex = handMesh;
+-        parts[FIGHTER_NODE_LEFT_HAND].meshIndex = handMesh + 1;
++        if (needCd) StartXaTrack(XA_TRACK_SELECT);
++        BindFighterHands(parts, rawModelId, MODEL_SLOT_P2_FIGHTER);
+     }
+ }
+
+--- a/src/menu_state.c
++++ b/src/menu_state.c
+@@ -1,4 +1,7 @@
++#ifdef TARGET_PC
++#include "pc_rules.h"
++#endif
++
+ #include <sys/types.h>
+ #include <libgte.h>
+ #include <libgpu.h>
+
+--- a/src/select_scene.c
++++ b/src/select_scene.c
+@@ -1,4 +1,7 @@
++#ifdef TARGET_PC
++#include "pc_rules.h"
++#endif
++
+ #include <sys/types.h>
+ #include <libgte.h>
+ #include <libgpu.h>
+--- a/src/story_state.c
++++ b/src/story_state.c
+@@ -209,2 +209,13 @@
+     LoadDialogueSoundBank();
++#ifdef TARGET_PC
++    /* Story cutscene pose data is authored for story-bank models; a VS-bank
++     * fighter (opposite-costume toggle) has a different part layout and pose
++     * application corrupts scene nodes (crash in render). Reload playable
++     * fighters with story-bank ids for the cutscene only; the bout reloads
++     * its own ids afterwards, so the toggle still applies in the fight. */
++    if (gFighters[0].fighterId >= 0 && gFighters[0].fighterId < PLAYABLE_CHARACTER_COUNT) {
++        LoadMatchFighters(gFighters[0].fighterId + PLAYABLE_CHARACTER_COUNT,
++                          gFighters[1].fighterId, gFighters[0].weaponId, gFighters[1].weaponId);
++    }
++#endif
+     InitStoryCutscene(gStoryBoutIndex - 1, gSelectedFighter[0] % PLAYABLE_CHARACTER_COUNT, DYNAMIC_LOAD_BUFFER);

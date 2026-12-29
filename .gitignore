@@ -1,4 +1,4 @@
-# Build output. It holds code translated from the disc (generated/), so it must never be published.
+﻿# Build output. It holds code translated from the disc (generated/), so it must never be published.
 build/
 __pycache__/
 
@@ -42,3 +42,11 @@ art/
 
 # Crash dumps from shell tools.
 *.stackdump
+
+# Fork additions: stale build dirs, editor backups, user music.
+
+build-release/
+*.bak
+music/*
+!music/.gitkeep
+

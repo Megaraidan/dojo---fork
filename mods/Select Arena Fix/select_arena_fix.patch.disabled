@@ -1,0 +1,13 @@
+--- a/src/select_ui.c
++++ b/src/select_ui.c
+@@ -827,8 +827,9 @@
+                 gStageSelectNameSprites[stageNameIndex].texture.r = gStageSelectNameSprites[stageNameIndex].texture.g =
+                     gStageSelectNameSprites[stageNameIndex].texture.b = STAGE_ROW_BRIGHTNESS_DIM;
+             }
++            /* PC DrawTexturedRectList renders in call order; row plate belongs under the name. */
++            DrawTexturedRectList(gStageSelectRowPlateSprite, rowX, rowY, SELECT_OT_FOREGROUND);
+             DrawTexturedRectList(&gStageSelectNameSprites[stageNameIndex], rowX, rowY, SELECT_OT_FOREGROUND);
+-            DrawTexturedRectList(gStageSelectRowPlateSprite, rowX, rowY, SELECT_OT_FOREGROUND);
+         }
+         DrawTexturedRectList(gStageSelectFrameTrimSprites, 0, 0, SELECT_OT_FOREGROUND);
+         DrawTexturedRectList(&gStageSelectSideBorderSprites, 0, 0, SELECT_OT_FOREGROUND);

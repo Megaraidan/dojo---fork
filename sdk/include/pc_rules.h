@@ -15,6 +15,12 @@
 
 extern int g_pcRules;
 
+/* Character Select Layouts mode (0 or 1), from the host setting of the same name
+ * (settings.h): presentation only, so it needs no online agreement. */
+extern int g_charSelectLayout;
+#define CHAR_SELECT_LAYOUT_MODE1 0
+#define CHAR_SELECT_LAYOUT_MODE2 1
+
 #define PC_FIX_BUGS (g_pcRules & PC_RULE_FIX_BUGS)
 #define PC_EXTRAS   (g_pcRules & PC_RULE_EXTRAS)
 #define PC_JP_BLOOD (g_pcRules & PC_RULE_JP_BLOOD)

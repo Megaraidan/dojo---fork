@@ -1,0 +1,555 @@
+--- a/include/select_scene.h
++++ b/include/select_scene.h
+@@ -35,6 +35,8 @@
+ MATRIX **GetSelectAuxMatrixTable(void);
+ void ApplyMenuShowcasePose(int slot, struct SceneNode *parts);
+ void FinalizeCharacterWeaponSelect(int *p1CharacterId, int *p2CharacterId, int *p1WeaponId, int *p2WeaponId);
++int ToggleSelectOppositeCostume(int side);
++int SelectFighterModelId(int side, int characterId, int costumeBank);
+ int GetSelectedStageIndex(void);
+ void SetDefaultSelectIndices(int characterId, int weaponId);
+ unsigned int *LoadSelectAuxModel(unsigned int *cursor);
+--- a/src/menu_state.c
++++ b/src/menu_state.c
+@@ -367,6 +367,11 @@
+ #endif
+             padInput.confirm[i] = (gPadState.pressed & (MENU_CONFIRM << shift)) != 0;
+ #ifdef TARGET_PC
++            if ((gPadState.pressed & (PADRleft << shift)) != 0) {
++                ToggleSelectOppositeCostume(i);   /* Square / Parry: other costume */
++            }
++#endif
++#ifdef TARGET_PC
+             /* Not in Link mode or an online match, whose machines must see the same choices. */
+             gSelectCancel[i] = gPlayMode != PLAY_MODE_LINK && !NetplayOnlineSimulation() &&
+                                (gPadState.pressed & (MENU_CANCEL << shift)) != 0;
+@@ -399,7 +404,7 @@
+         }
+         FinalizeCharacterWeaponSelect(&p1SelectedChar, &p2SelectedChar, &p1SelectedWeapon, &p2SelectedWeapon);
+         i = 1 - gCharSelectLayout;
+-        gSelectedFighter[0] = (short)(p1SelectedChar + (p1SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0));
++        gSelectedFighter[0] = (short)SelectFighterModelId(0, p1SelectedChar, i);
+         gSelectedWeapon[0] = p1SelectedWeapon;
+         if (gPlayMode == PLAY_MODE_STORY) {
+             if (gStoryChallengerActive == 0) {
+@@ -407,7 +412,7 @@
+                 gGameState = GAME_STATE_INIT_STORY_PROLOGUE;
+             } else {
+                 gGameState = GAME_STATE_INIT_COMBAT;
+-                gSelectedFighter[1] = (short)(p2SelectedChar + (p2SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0));
++                gSelectedFighter[1] = (short)SelectFighterModelId(1, p2SelectedChar, i);
+                 gSelectedWeapon[1] = p2SelectedWeapon;
+             }
+         } else if (gPlayMode == PLAY_MODE_SLASH) {
+@@ -420,7 +425,7 @@
+         } else if (gPlayMode == PLAY_MODE_PRACTICE) {
+             int stage;
+ 
+-            gSelectedFighter[1] = (short)(p2SelectedChar + (p2SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0));
++            gSelectedFighter[1] = (short)SelectFighterModelId(1, p2SelectedChar, i);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+             stage = gPracticeStageSelectTable[GetSelectedStageIndex()];
+             gGameState = GAME_STATE_INIT_COMBAT;
+@@ -448,12 +453,12 @@
+             gCurrentStageId = stage;
+             gPrevStageId = stage;
+             gGameState = GAME_STATE_INIT_COMBAT;
+-            gSelectedFighter[1] = (short)(p2SelectedChar + (p2SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0));
++            gSelectedFighter[1] = (short)SelectFighterModelId(1, p2SelectedChar, i);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+         } else if (gPlayMode == PLAY_MODE_LINK) {
+             int stage;
+ 
+-            gSelectedFighter[1] = (short)(p2SelectedChar + (p2SelectedChar < PLAYABLE_CHARACTER_COUNT ? i * PLAYABLE_CHARACTER_COUNT : 0));
++            gSelectedFighter[1] = (short)SelectFighterModelId(1, p2SelectedChar, i);
+             gSelectedWeapon[1] = p2SelectedWeapon;
+             stage = gLinkStageSelectTable[GetSelectedStageIndex()];
+             gGameState = GAME_STATE_INIT_COMBAT;
+--- a/src/select_scene.c
++++ b/src/select_scene.c
+@@ -140,6 +140,8 @@
+ static unsigned char gSelectUnused[4]; /* 4 bytes; nothing reads or writes them */
+ static int gSelectUnreadFlag; /* written, never read */
+ static int gSelectCostumeBank;
++/* Square / Parry: per-side, per-character request for the other costume. */
++static int gSelectOppositeCostume[2][PLAYABLE_CHARACTER_COUNT];
+ static int gSelectTwoPlayer;
+ static int gSelectInitCount;
+ static int gSelectWeaponSlotP1;
+@@ -173,11 +175,17 @@
+ static struct SceneNode gSelectWeaponShadows[2];
+ static int gDefaultSelection[2][2]; /* only [0] is used */
+ static struct MenuAnimState gSelectAnimations[MENU_ANIM_SLOT_COUNT];
++
++
+ #ifdef TARGET_PC
+-/* Katze and the five bosses (archive ids 12..17) total 733,664 bytes. Caching them up front
+- * keeps browsing the select screen from stopping the XA music for a synchronous CD read. */
+-#define SELECT_BOSS_ARCHIVE_CACHE_SIZE 0xC2000
+-static unsigned char sSelectBossArchiveCache[SELECT_BOSS_ARCHIVE_CACHE_SIZE] __attribute__((section(".bss")));
++/* Character archives 0..17 hold both costume banks of every playable fighter, the story
++ * alternates, Katze and the five bosses: about 2.1 MB of disc span. Caching them once keeps
++ * browsing the select screen, switching characters and toggling costumes from reading the
++ * disc, which would stop the XA music for a synchronous read. */
++#define SELECT_CHAR_ARCHIVE_FIRST      0
++#define SELECT_CHAR_ARCHIVE_LAST       17
++#define SELECT_CHAR_ARCHIVE_CACHE_SIZE 0x220000
++static unsigned char sSelectCharArchiveCache[SELECT_CHAR_ARCHIVE_CACHE_SIZE] __attribute__((section(".bss")));
+ #endif
+ 
+ char *InitCharacterSelectScene(int costumeLayout, int selectMode, char *mainCursor, struct SceneNode *workBuffer)
+@@ -194,6 +202,16 @@
+     int defaultCharacterSlot;
+     int defaultWeaponSlot;
+     unsigned long *poseStream;
++    int costumeSide;
++    int costumeCharacter;
++
++    /* Opposite-costume requests are per mode visit: returning to character select from a
++     * match must start from the regular costumes again. */
++    for (costumeSide = 0; costumeSide < 2; costumeSide++) {
++        for (costumeCharacter = 0; costumeCharacter < PLAYABLE_CHARACTER_COUNT; costumeCharacter++) {
++            gSelectOppositeCostume[costumeSide][costumeCharacter] = 0;
++        }
++    }
+ 
+     gSelectAuxParts = workBuffer;
+     gSelectAuxShadows = workBuffer + SELECT_AUX_PART_COUNT;
+@@ -220,13 +238,13 @@
+         TriggerDebugTrap();
+     }
+     ClearCachedResources();
++#ifdef TARGET_PC
++    LoadResourceRange(SELECT_CHAR_ARCHIVE_FIRST, SELECT_CHAR_ARCHIVE_LAST,
++                      sSelectCharArchiveCache, SELECT_CHAR_ARCHIVE_CACHE_SIZE);
++#endif
+     mainCursor = (char *)LoadResourceGroup(
+         gSelectCostumeBank == 0 ? RESOURCE_GROUP_SELECT_VS_MAIN : RESOURCE_GROUP_SELECT_STORY_MAIN,
+         (int *)mainCursor);
+-#ifdef TARGET_PC
+-    if (selectMode == SELECT_MODE_VS_KATZE)
+-        LoadResourceRange(12, 17, sSelectBossArchiveCache, SELECT_BOSS_ARCHIVE_CACHE_SIZE);
+-#endif
+     if ((unsigned)((int *)mainCursor - (int *)mainBase) >= SELECT_MAIN_BUFFER_LIMIT) {
+         TriggerDebugTrap();
+     }
+@@ -446,6 +464,324 @@
+     { 931, 15 }, { 946, 2 }, { 948, 34 }, { 982, 34 }, { 1016, 2 }, { 1018, 60 }, { 1078, 60 },
+ };
+ 
++/* Weapon model switching: Square on an unconfirmed weapon toggles the matching
++ * boss-version weapon mesh from the boss character archives (M12..M17). The
++ * standard weapon meshes and their textures are already resident on the select
++ * screen; the boss mesh is used directly without uploading any TIM, so shared
++ * select VRAM is left untouched. */
++#define BOSS_WEAPON_MODEL_SLOT_FIRST 12
++#define BOSS_WEAPON_ARCHIVE_SIZE     0x24000
++
++/* Mesh stream record layout (see render.s / tpage_reloc.c; verified): batches of
++ * count+kind, vertices, prim groups; textured prims carry tpage+clut per packet;
++ * static records keep two packets, compact one. */
++#define BOSS_PRIM_TEXTURED      0x04
++#define BOSS_PRIM_SPECIAL_BASE  38
++#define BOSS_PRIM_SPECIAL_COUNT 4
++#define BOSS_PRIM_FLAT_TRI      0
++#define BOSS_PRIM_FLAT_QUAD     8
++#define BOSS_PRIM_TYPE_SKIP_F3  36
++#define BOSS_PRIM_TYPE_SKIP_F4  37
++#define BOSS_STREAM_STANDARD    0
++#define BOSS_STREAM_COMPACT     1
++#define BOSS_INDEXED_FLAG       0x8000
++#define BOSS_INDEXED_COUNT_MASK 0x7fff
++#define BOSS_INDEXED_LIST_END   0xffff
++#define BOSS_INDEXED_MAX_LISTS  12
++
++/* gPrimRecordHalfwords (src/tpage_reloc.c), record stride per prim type in halfwords. */
++static short sBossPrimRecordHalfwords[44] = {
++    28, 22, 28, 22, 38, 34, 38, 0, 32, 26, 0, 0, 46, 42, 46, 0,
++    48, 0, 48, 0, 52, 0, 52, 0, 62, 0, 0, 0, 66, 0, 66, 0,
++    2, 2, 38, 46, 0, 40, 34, 42, 42, 54, 38, 46
++};
++
++static int BossPrimIsTextured(int primType)
++{
++    return (primType & BOSS_PRIM_TEXTURED) ||
++           (primType >= BOSS_PRIM_SPECIAL_BASE && primType < BOSS_PRIM_SPECIAL_BASE + BOSS_PRIM_SPECIAL_COUNT);
++}
++
++static int BossPrimShape(int primType)
++{
++    if (primType >= BOSS_PRIM_SPECIAL_BASE && primType < BOSS_PRIM_SPECIAL_BASE + BOSS_PRIM_SPECIAL_COUNT)
++        return primType - BOSS_PRIM_SPECIAL_BASE;
++    return (primType >> 3) & 3;
++}
++
++static int BossPrimPacketBytes(int shape)
++{
++    switch (shape) {
++    case 0: return 28; /* FT3 */
++    case 1: return 40; /* FT4 */
++    case 2: return 44; /* GT3 */
++    default: return 56; /* GT4 */
++    }
++}
++
++static int BossPrimCompactBytes(int shape)
++{
++    switch (shape) {
++    case 0: return 24;
++    case 1: return 24;
++    case 2: return 36;
++    default: return 44;
++    }
++}
++
++/* Scan (or patch, when `set` is nonzero) every textured packet's tpage/clut in a mesh stream.
++ * Returns count of patched/matched packets; `firstTpage`/`firstClut` receive first match.
++ * When `meshEnd` is nonzero, receive pointer just past the stream. */
++static int BossMeshTexturePatch(unsigned short *mesh, int patch, short newTpage, short newClut,
++                                short *firstTpage, short *firstClut, unsigned short **meshEnd)
++{
++    unsigned short *cur = mesh;
++    int listIndex = 0;
++    int hits = 0;
++    int gotFirst = 0;
++
++    for (;;) {
++        int count, streamKind, isIndexed;
++        unsigned int rawCount = *cur++;
++        if (rawCount & BOSS_INDEXED_FLAG) {
++            isIndexed = 1;
++            streamKind = BOSS_STREAM_STANDARD;
++            cur += (rawCount & BOSS_INDEXED_COUNT_MASK) + 1;
++            if ((unsigned int)cur & 3)
++                cur = (unsigned short *)((char *)cur + 2); /* halfword align to 4 */
++        } else {
++            count = rawCount;
++            streamKind = *cur++;
++            isIndexed = 0;
++            if (streamKind == BOSS_STREAM_STANDARD)
++                cur += count * 12;
++            else if (streamKind == BOSS_STREAM_COMPACT)
++                cur += count * 3;
++            else
++                break;
++        }
++        if (streamKind == BOSS_STREAM_COMPACT && ((unsigned int)cur & 3))
++            cur++;
++        while ((count = *cur++) != 0) {
++            int primType = *cur++;
++            int stride;
++            if (primType >= 44 || sBossPrimRecordHalfwords[primType] == 0) break;
++            if (BossPrimIsTextured(primType)) {
++                int shape = BossPrimShape(primType);
++                if (streamKind == BOSS_STREAM_COMPACT) {
++                    int recBytes = BossPrimCompactBytes(shape);
++                    int i;
++                    for (i = 0; i < count; i++) {
++                        unsigned char *rp = (unsigned char *)cur + i * recBytes;
++                        short *tpagePtr = (short *)(rp + 0);
++                        short *clutPtr = (short *)(rp + 4);
++                        if (!gotFirst) {
++                            if (firstTpage) *firstTpage = *tpagePtr;
++                            if (firstClut) *firstClut = *clutPtr;
++                            gotFirst = 1;
++                        }
++                        if (patch) { *tpagePtr = newTpage; *clutPtr = newClut; }
++                        hits++;
++                    }
++                    cur += (count * recBytes) / 2;
++                } else {
++                    int recBytes = sBossPrimRecordHalfwords[primType] * 2;
++                    int packetBytes = BossPrimPacketBytes(shape);
++                    int i;
++                    int toOff, clOff;
++                    switch (shape) {
++                    case 0: toOff = 22; clOff = 14; break;
++                    case 1: toOff = 22; clOff = 14; break;
++                    case 2: toOff = 26; clOff = 14; break;
++                    default: toOff = 26; clOff = 14; break;
++                    }
++                    for (i = 0; i < count; i++) {
++                        unsigned char *rp = (unsigned char *)cur + i * recBytes;
++                        short *tpagePtr = (short *)(rp + toOff);
++                        short *clutPtr = (short *)(rp + clOff);
++                        if (!gotFirst) {
++                            if (firstTpage) *firstTpage = *tpagePtr;
++                            if (firstClut) *firstClut = *clutPtr;
++                            gotFirst = 1;
++                        }
++                        if (patch) { *tpagePtr = newTpage; *clutPtr = newClut; }
++                        hits++;
++                        /* second packet copy in the record */
++                        tpagePtr = (short *)(rp + packetBytes + toOff);
++                        clutPtr = (short *)(rp + packetBytes + clOff);
++                        if (patch) { *tpagePtr = newTpage; *clutPtr = newClut; }
++                        hits++;
++                    }
++                    cur += (count * recBytes) / 2;
++                }
++            } else if (!isIndexed) {
++                stride = count * sBossPrimRecordHalfwords[primType];
++                cur += stride;
++            } else {
++                if (primType == BOSS_PRIM_FLAT_TRI) {
++                    cur += count * 26;
++                } else if (primType == BOSS_PRIM_FLAT_QUAD) {
++                    cur += count * 32;
++                } else {
++                    cur += count * sBossPrimRecordHalfwords[primType];
++                }
++            }
++        }
++        if (isIndexed) {
++            if (listIndex == BOSS_INDEXED_MAX_LISTS) break;
++            listIndex++;
++            while (*cur != BOSS_INDEXED_LIST_END)
++                cur += 3;
++            cur++;
++        }
++        if (*cur++ == 0) break;
++    }
++    if (meshEnd) *meshEnd = cur;
++    return hits;
++}
++
++struct BossWeaponVariant {
++    short weaponId;   /* Fighter weapon id */
++    short bossCharId; /* Boss character archive id (12..17) */
++    short meshIndex;  /* Weapon mesh inside the boss archive */
++};
++
++static const struct BossWeaponVariant sBossWeaponVariants[] = {
++    { WEAPON_ID_KATANA,     15, 4  }, /* Hanzaki */
++    { WEAPON_ID_LONG_SWORD, 13, 12 }, /* Hongou */
++    { WEAPON_ID_RAPIER,     17, 5  }, /* Tsubame */
++    { WEAPON_ID_NODACHI,    12, 16 }, /* Kindachi */
++    { WEAPON_ID_GUN,        14, 15 }, /* Katze */
++    { WEAPON_ID_NAGINATA,   16, 9  }, /* Sazanka */
++};
++
++static int sSelectWeaponBossVariant[2];
++static int sSelectBossWeaponSlot[2] = { -1, -1 };
++static int sSelectBossWeaponRegId[2] = { -1, -1 };
++static unsigned short *sBossWeaponMeshTable[2][1];
++static unsigned char sBossWeaponArchive[2][BOSS_WEAPON_ARCHIVE_SIZE] __attribute__((section(".bss")));
++static unsigned char sBossWeaponMeshCopy[2][8192] __attribute__((section(".bss")));
++
++static int FindBossWeaponVariant(int weaponId)
++{
++    int i;
++    int count = (int)(sizeof(sBossWeaponVariants) / sizeof(sBossWeaponVariants[0]));
++
++    for (i = 0; i < count; i++) {
++        if (sBossWeaponVariants[i].weaponId == weaponId) return i;
++    }
++    return -1;
++}
++
++static int RegisterBossWeaponVariant(int side, int weaponId)
++{
++    const struct BossWeaponVariant *variant;
++    const CharacterArchiveHeader *hdr;
++    const unsigned char *raw;
++    const int *modelTable;
++    const int *meshOffsets;
++    const unsigned short *mesh;
++    int meshCount;
++    int variantIndex;
++    int slot;
++
++    if (side < 0 || side > 1) return -1;
++    variantIndex = FindBossWeaponVariant(weaponId);
++    if (variantIndex < 0) return -1;
++    variant = &sBossWeaponVariants[variantIndex];
++
++    raw = 0;
++    if (FindCachedResourceIndex(variant->bossCharId) >= 0) {
++        raw = (const unsigned char *)GetCachedResourceBase(variant->bossCharId);
++    }
++    if (raw == 0) {
++        int readOk;
++
++        StopAndWaitCdIdle();
++        readOk = ReadCdFileSync(variant->bossCharId, sBossWeaponArchive[side]);
++        StartXaTrack(XA_TRACK_SELECT);
++        if (readOk == 0) return -1;
++        raw = sBossWeaponArchive[side];
++    }
++
++    hdr = (const CharacterArchiveHeader *)raw;
++    modelTable = (const int *)(raw + hdr->modelOffset);
++    meshCount = modelTable[0] & 0x7fff;
++    if (variant->meshIndex < 0 || variant->meshIndex >= meshCount) return -1;
++    meshOffsets = modelTable + 1;
++    mesh = (const unsigned short *)((const unsigned char *)modelTable + meshOffsets[variant->meshIndex]);
++
++    /* Retarget the boss mesh onto the standard weapon's already-resident texture page and
++     * palette, keeping the boss geometry. Nothing is uploaded and shared select VRAM is
++     * left untouched; boss-specific artwork would need per-prim UV relocation plus VRAM
++     * space. The mesh is copied so the shared archive is never modified. */
++    {
++        unsigned short *dst = (unsigned short *)sBossWeaponMeshCopy[side];
++        unsigned short *srcEnd = 0;
++        int srcLen, k;
++        short stdTpage = 0, stdClut = 0;
++
++        BossMeshTexturePatch((unsigned short *)mesh, 0, 0, 0, 0, 0, &srcEnd);
++        srcLen = (int)((const unsigned char *)srcEnd - (const unsigned char *)mesh);
++        if (srcLen <= 0 || srcLen > (int)sizeof(sBossWeaponMeshCopy[side])) return -1;
++        for (k = 0; k < srcLen; k++) {
++            ((unsigned char *)dst)[k] = ((const unsigned char *)mesh)[k];
++        }
++
++        /* Find where the standard select weapon for this type samples. */
++        if (gModelTables[SELECT_WEAPON_MODEL_SLOT] != 0) {
++            int stdMesh = (weaponId >= 0 && weaponId < SELECT_WEAPON_SLOT_COUNT) ? weaponId : 0;
++            int stdCount = gModelTables[SELECT_WEAPON_MODEL_SLOT] != 0 ? gModelTableCounts[SELECT_WEAPON_MODEL_SLOT] : 0;
++            if (stdCount > stdMesh && gModelTables[SELECT_WEAPON_MODEL_SLOT][stdMesh] != 0) {
++                BossMeshTexturePatch(gModelTables[SELECT_WEAPON_MODEL_SLOT][stdMesh], 0, 0, 0,
++                                     &stdTpage, &stdClut, 0);
++            }
++        }
++        if (stdTpage != 0 || stdClut != 0) {
++            BossMeshTexturePatch(dst, 1, stdTpage, stdClut, 0, 0, 0);
++        }
++
++        slot = BOSS_WEAPON_MODEL_SLOT_FIRST + side;
++        sBossWeaponMeshTable[side][0] = dst;
++        gModelTables[slot] = sBossWeaponMeshTable[side];
++        gModelTableCounts[slot] = 1;
++    }
++    return slot;
++}
++
++/* Apply the per-side weapon model choice: the boss mesh when toggled on and
++ * available, the stock select weapon mesh otherwise. */
++static void ApplySelectWeaponModels(void)
++{
++    int player;
++
++    for (player = 0; player < 2; player++) {
++        int weaponId = gSelectSlotToWeapon[player == 0 ? gSelectWeaponSlotP1 : gSelectWeaponSlotP2];
++        struct SceneNode *weaponNode = &gSelectWeaponNodes[player];
++        struct SceneNode *shadowNode = &gSelectWeaponShadows[player];
++        int useBoss = 0;
++
++        if (sSelectWeaponBossVariant[player] != 0 && FindBossWeaponVariant(weaponId) >= 0) {
++            if (sSelectBossWeaponRegId[player] != weaponId) {
++                sSelectBossWeaponSlot[player] = RegisterBossWeaponVariant(player, weaponId);
++                sSelectBossWeaponRegId[player] =
++                    (sSelectBossWeaponSlot[player] >= 0) ? weaponId : -1;
++            }
++            useBoss = (sSelectBossWeaponSlot[player] >= 0);
++        }
++
++        if (useBoss) {
++            weaponNode->modelSlot = sSelectBossWeaponSlot[player];
++            weaponNode->meshIndex = 0;
++            /* Shadow rendering needs shadow-format meshes; keep the resident standard shadow. */
++            shadowNode->modelSlot = SELECT_WEAPON_MODEL_SLOT;
++        } else {
++            weaponNode->modelSlot = SELECT_WEAPON_MODEL_SLOT;
++            shadowNode->modelSlot = SELECT_WEAPON_MODEL_SLOT;
++        }
++    }
++}
++
+ int gSelectShownPhase = 0;
+ SelectCamSegment gSelectCamScript1P[4] = { { 0, 15 }, { 15, 10 }, { 25, 10 }, { 35, 60 } };
+ SelectCamSegment gSelectCamScript2P[7] = {
+@@ -1164,6 +1500,7 @@
+         gSelectWeaponShadows[0].meshIndex = p1Weapon + SELECT_WEAPON_SLOT_COUNT;
+         gSelectWeaponNodes[1].meshIndex = p2Weapon;
+         gSelectWeaponShadows[1].meshIndex = p2Weapon + SELECT_WEAPON_SLOT_COUNT;
++        ApplySelectWeaponModels();
+         do {
+             shown = 1;
+             weaponNode = &gSelectWeaponNodes[player];
+@@ -1481,6 +1818,68 @@
+     }
+ }
+ 
++int SelectFighterModelId(int side, int characterId, int costumeBank)
++{
++    int oppositeCostume;
++
++    oppositeCostume = 0;
++    if ((unsigned int)side < 2 && characterId >= 0 && characterId < PLAYABLE_CHARACTER_COUNT) {
++        oppositeCostume = gSelectOppositeCostume[side][characterId];
++    }
++    if (characterId < PLAYABLE_CHARACTER_COUNT) {
++        return characterId + ((costumeBank ^ oppositeCostume) * PLAYABLE_CHARACTER_COUNT);
++    }
++    return characterId;
++}
++
++int ToggleSelectOppositeCostume(int side)
++{
++    int characterSlot;
++    int characterId;
++    int reloadP1;
++    int reloadP2;
++
++    if (side < 0 || side > 1) return 0;
++    if (side == 1 && !gSelectTwoPlayer) return 0;
++
++    /* Weapon model switching: on an unconfirmed weapon, Square toggles the boss-version model. */
++    if (gSelectPhase == SELECT_PHASE_WEAPON) {
++        int weaponId;
++        int weaponSlot;
++
++        if ((gSelectAnimations[side].flags & MENU_ANIM_FLAG_WEAPON_CONFIRMED) != 0) return 0;
++        if (side == 0) {
++            weaponSlot = gSelectWeaponSlotP1;
++        } else {
++            weaponSlot = gSelectWeaponSlotP2;
++        }
++        if (weaponSlot < 0 || weaponSlot >= SELECT_WEAPON_SLOT_COUNT + 1) return 0;
++        weaponId = gSelectSlotToWeapon[weaponSlot];
++        if (FindBossWeaponVariant(weaponId) < 0) return 0;
++        sSelectWeaponBossVariant[side] ^= 1;
++        PlayCharacterSelectSound(SELECT_SOUND_CURSOR);
++        return 1;
++    }
++
++    if (gSelectPhase != SELECT_PHASE_CHARACTER) return 0;
++    characterSlot = gSelectCharIndex[side];
++    if (characterSlot < 0 || characterSlot >= PLAYABLE_CHARACTER_COUNT) return 0;
++    if ((gSelectAnimations[side].flags & MENU_ANIM_FLAG_CHAR_CONFIRMED) != 0) return 0;
++    characterId = gSelectSlotToCharacter[characterSlot];
++    if (characterId < 0 || characterId >= PLAYABLE_CHARACTER_COUNT) return 0;
++    gSelectOppositeCostume[side][characterId] ^= 1;
++    reloadP1 = side == 0;
++    reloadP2 = side == 1;
++    DrawSync(0);
++    FreeFighterClothSlot(side);
++    ReloadSelectFighterModels(reloadP1, reloadP2);
++    SetFighterClothDirty(side, 1);
++    RebuildFighterClothIfDirty(side);
++    UpdateAllFighterCloth();
++    DrawSync(0);
++    PlayCharacterSelectSound(SELECT_SOUND_CURSOR);
++    return 1;
++}
+ /* returns no value */
+ int ReloadSelectFighterModels(int reloadP1, int reloadP2)
+ {
+@@ -1498,7 +1897,7 @@
+         rawModelId = gSelectSlotToCharacter[gSelectCharIndex[0]];
+         modelId = rawModelId;
+         if (modelId < PLAYABLE_CHARACTER_COUNT)
+-            modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++            modelId += (gSelectCostumeBank ^ gSelectOppositeCostume[0][modelId]) * PLAYABLE_CHARACTER_COUNT;
+         needCd = FindCachedResourceIndex(modelId) < 0;
+         if (needCd) StopAndWaitCdIdle();
+         parts = gSelectFighterParts[0] = LoadSingleFighterSlot(0, modelId, WEAPON_ID_NONE, 0, 0, 0);
+@@ -1510,7 +1909,7 @@
+         rawModelId = gSelectSlotToCharacter[gSelectCharIndex[1]];
+         modelId = rawModelId;
+         if (modelId < PLAYABLE_CHARACTER_COUNT)
+-            modelId += gSelectCostumeBank * PLAYABLE_CHARACTER_COUNT;
++            modelId += (gSelectCostumeBank ^ gSelectOppositeCostume[1][modelId]) * PLAYABLE_CHARACTER_COUNT;
+         needCd = FindCachedResourceIndex(modelId) < 0;
+         if (needCd) StopAndWaitCdIdle();
+         parts = gSelectFighterParts[1] = LoadSingleFighterSlot(1, modelId, WEAPON_ID_NONE, 0, 0, 0);

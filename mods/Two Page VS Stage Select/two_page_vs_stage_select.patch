@@ -1,0 +1,659 @@
+--- a/src/select_ui.c
++++ b/src/select_ui.c
+@@ -18,6 +18,7 @@
+ #include "font_hud.h"
+ #ifdef TARGET_PC
++#include "game_state.h"
+ #include "pc_rules.h"
+ #endif
+ 
+@@ -586,29 +586,26 @@
+ };
+ 
+ #ifdef TARGET_PC
++#ifndef VERSION_JP
++static void DrawStagePageArrow(int x, int y, int down);
++#endif
++
+-/* The extras' VS layout: the eight rows drawn closer, and a ninth for Stage 18 and a tenth for the open world
+- * (the castle's stages joined as in Story; no name plates on the disc: their names are text). */
+-#define STAGE_SELECT_TEXT_ROW (-2)
+-#define STAGE_SELECT_OPEN_WORLD_ROW (-3)
+-static short sStageSelectLayoutVsExtras[] = {
+-    10,
+-    0, 64, 50,
+-    1, 64, 82,
+-    2, 64, 114,
+-    3, 64, 146,
+-    4, 328, 50,
+-    5, 328, 82,
+-    6, 328, 114,
+-    7, 328, 146,
+-    STAGE_SELECT_TEXT_ROW, 64, 182,
+-    STAGE_SELECT_OPEN_WORLD_ROW, 328, 182,
+-};
+-
+-/* The layout a select mode draws and steps through: VS's gets Stage 18 with the extras on. */
++/* VS extras add a second eight-slot page; page one keeps gStageSelectLayoutVs untouched. */
++#define STAGE_SELECT_PAGE_SIZE       8
++#define STAGE_SELECT_VS_EXTRA_COUNT  6 /* + WARRIOR'S DWELLING (non-POV VS) */
++#define STAGE_SELECT_VS_TOTAL_COUNT  (STAGE_SELECT_PAGE_SIZE + STAGE_SELECT_VS_EXTRA_COUNT)
++#define STAGE_SELECT_TEXT_ROW        (-2) /* DESERTED CASTLE */
++#define STAGE_SELECT_OPEN_WORLD_ROW  (-3) /* CASTLE GROUNDS */
++#define STAGE_SELECT_DOJO_ROW        (-4) /* DOJO */
++#define STAGE_SELECT_HELIPAD_ROW     (-5) /* HELIPAD */
++#define STAGE_SELECT_GRAVEYARD_ROW   (-6) /* GRAVEYARD */
++#define STAGE_SELECT_WARRIORS_DWELLING_ROW (-7) /* WARRIOR'S DWELLING */
++#define STAGE_SELECT_PAGE2_TOP_Y     56
++
++static int WarriorDwellingAllowed(void)
++{
++    return PC_EXTRAS && gPlayMode == PLAY_MODE_VS && gPovModeEnabled == 0;
++}
++
++static short sStageSelectLayoutVsPage2[] = {
++    STAGE_SELECT_VS_EXTRA_COUNT,
++    STAGE_SELECT_TEXT_ROW, 64, STAGE_SELECT_PAGE2_TOP_Y,
++    STAGE_SELECT_OPEN_WORLD_ROW, 64, STAGE_SELECT_PAGE2_TOP_Y + 36,
++    STAGE_SELECT_DOJO_ROW, 64, STAGE_SELECT_PAGE2_TOP_Y + 72,
++    STAGE_SELECT_HELIPAD_ROW, 64, STAGE_SELECT_PAGE2_TOP_Y + 108,
++    STAGE_SELECT_GRAVEYARD_ROW, 328, STAGE_SELECT_PAGE2_TOP_Y,
++    STAGE_SELECT_WARRIORS_DWELLING_ROW, 328, STAGE_SELECT_PAGE2_TOP_Y + 36,
++};
++
++/* The layout a select mode draws and steps through. Paging adds no simulation state. */
+ static short *StageSelectLayout(int selectMode)
+ {
+-    short *layout = gStageSelectLayouts[selectMode];
+-    return PC_EXTRAS && layout == gStageSelectLayoutVs ? sStageSelectLayoutVsExtras : layout;
++    return gStageSelectLayouts[selectMode];
+ }
+ #define STAGE_SELECT_LAYOUT(mode) StageSelectLayout(mode)
+ #else
+@@ -640,6 +637,11 @@
+     int row;
+     int rowCount;
+     int cursorState;
++    int renderIndex;
++#ifdef TARGET_PC
++    int pagedExtras;
++    int renderPage2;
++#endif
+     short *layoutCursor;
+     int stageNameIndex;
+     int rowX;
+@@ -784,8 +786,40 @@
+         } else {
+             cursorState = 0;
+         }
+-        layoutCursor = STAGE_SELECT_LAYOUT(selectMode);
+-        rowCount = *layoutCursor++;
++#ifdef TARGET_PC
++        if (!PC_EXTRAS && stageIndex >= STAGE_SELECT_PAGE_SIZE) {
++            stageIndex = 0;
++        }
++#endif
++        renderIndex = stageIndex;
++#ifdef TARGET_PC
++        pagedExtras = 0;
++        renderPage2 = 0;
++        if (PC_EXTRAS && gStageSelectLayouts[selectMode] == gStageSelectLayoutVs) {
++            pagedExtras = 1;
++            if (stageIndex >= STAGE_SELECT_PAGE_SIZE) {
++                renderPage2 = 1;
++                renderIndex = stageIndex - STAGE_SELECT_PAGE_SIZE;
++            }
++        }
++        if (!PC_EXTRAS && stageIndex >= STAGE_SELECT_PAGE_SIZE) {
++            stageIndex = 0; /* extras turned off with a Page 2 row chosen */
++            renderIndex = 0;
++        }
++#endif
++#ifdef TARGET_PC
++        if (renderPage2) {
++            layoutCursor = sStageSelectLayoutVsPage2 + 1;
++            rowCount = STAGE_SELECT_VS_EXTRA_COUNT - (WarriorDwellingAllowed() ? 0 : 1);
++        } else if (pagedExtras) {
++            layoutCursor = gStageSelectLayoutVs + 1;
++            rowCount = STAGE_SELECT_PAGE_SIZE;
++        } else
++#endif
++        {
++            layoutCursor = STAGE_SELECT_LAYOUT(selectMode);
++            rowCount = *layoutCursor++;
++        }
+ #ifdef VERSION_JP
+         if (stageIndex < 0) {
+             stageIndex = rowCount - 1;
+@@ -804,19 +838,27 @@
+             rowY = *layoutCursor++;
+ #endif
+ #ifdef TARGET_PC
+-            if (stageNameIndex == STAGE_SELECT_TEXT_ROW || stageNameIndex == STAGE_SELECT_OPEN_WORLD_ROW) {
+-                gStageSelectRowPlateSprite[0].texture.r = gStageSelectRowPlateSprite[0].texture.g =
+-                    gStageSelectRowPlateSprite[0].texture.b =
+-                        stageIndex == row && cursorState != 0 ? STAGE_ROW_BRIGHTNESS_ACTIVE : STAGE_ROW_BRIGHTNESS_DIM;
++            if (stageNameIndex == STAGE_SELECT_TEXT_ROW || stageNameIndex == STAGE_SELECT_OPEN_WORLD_ROW ||
++                stageNameIndex == STAGE_SELECT_DOJO_ROW || stageNameIndex == STAGE_SELECT_HELIPAD_ROW ||
++                stageNameIndex == STAGE_SELECT_GRAVEYARD_ROW ||
++                stageNameIndex == STAGE_SELECT_WARRIORS_DWELLING_ROW) {
++                if (renderIndex == row && cursorState != 0) {
++                    gStageSelectRowPlateSprite[0].texture.r = gStageSelectRowPlateSprite[0].texture.g =
++                        gStageSelectRowPlateSprite[0].texture.b = STAGE_ROW_BRIGHTNESS_ACTIVE;
++                } else {
++                    gStageSelectRowPlateSprite[0].texture.r = gStageSelectRowPlateSprite[0].texture.g =
++                        gStageSelectRowPlateSprite[0].texture.b = STAGE_ROW_BRIGHTNESS_DIM;
++                }
++                const char *name;
++                int nameX;
++                int nameY;
+-                if (stageNameIndex == STAGE_SELECT_TEXT_ROW)
+-                    DrawFormattedText("#X#Y#FHIDDEN STAGE", rowX + 44, rowY + 8, SELECT_CHAR_NAME_FONT_BANK);
+-                else
+-                    DrawFormattedText("#X#Y#FOPEN WORLD", rowX + 52, rowY + 8, SELECT_CHAR_NAME_FONT_BANK);
+-                DrawTexturedRectList(gStageSelectRowPlateSprite, rowX, rowY, SELECT_OT_FOREGROUND);
++                if (stageNameIndex == STAGE_SELECT_TEXT_ROW)
++                    name = "DESERTED CASTLE";
++                else if (stageNameIndex == STAGE_SELECT_OPEN_WORLD_ROW)
++                    name = "CASTLE GROUNDS";
++                else if (stageNameIndex == STAGE_SELECT_DOJO_ROW)
++                    name = "DOJO";
++                else if (stageNameIndex == STAGE_SELECT_HELIPAD_ROW)
++                    name = "HELIPAD";
++                else if (stageNameIndex == STAGE_SELECT_GRAVEYARD_ROW)
++                    name = "GRAVEYARD";
++                else
++                    name = "WARRIORS DWELLING";
++                nameX = rowX + (gStageSelectRowPlateSprite[0].w -
++                    SimpleFontTextWidth(name, SELECT_CHAR_NAME_FONT_BANK)) / 2;
++                if (nameX < rowX + 4) nameX = rowX + 4;
++                nameY = rowY + (renderPage2 ? 5 : 8);
++                DrawFormattedText("#X#Y#F%s", nameX, nameY, SELECT_CHAR_NAME_FONT_BANK, name);
++                /* PC rendering is in call order; add the name first so it draws over the plate. */
++                DrawTexturedRectList(gStageSelectRowPlateSprite, rowX, rowY, SELECT_OT_FOREGROUND);
+                 continue;
+             }
+ #endif
+-            if (stageIndex == row && cursorState != 0) {
++            if (renderIndex == row && cursorState != 0) {
+                 gStageSelectRowPlateSprite[0].texture.r = gStageSelectRowPlateSprite[0].texture.g =
+                     gStageSelectRowPlateSprite[0].texture.b = STAGE_ROW_BRIGHTNESS_ACTIVE;
+                 gStageSelectNameSprites[stageNameIndex].texture.r = gStageSelectNameSprites[stageNameIndex].texture.g =
+@@ -835,6 +877,20 @@
+         DrawTexturedRectList(&gStageSelectBottomBarSprites, 0, 0, SELECT_OT_FOREGROUND);
+         DrawTexturedRectList(&gStageSelectTopBorderSprites, 0, 0, SELECT_OT_FOREGROUND);
+         DrawTexturedRectList(gStageSelectTitleSprites, 0, 0, SELECT_OT_FOREGROUND);
++#ifdef TARGET_PC
++#ifndef VERSION_JP
++        if (pagedExtras) {
++            /* No native up/down arrow exists in DrawFormattedText; emit one flat triangle separately. */
++            if (stageIndex < STAGE_SELECT_PAGE_SIZE) {
++                DrawFormattedText("#X#Y#F1/2", 296, 188, SELECT_CHAR_NAME_FONT_BANK);
++                DrawStagePageArrow(304, 204, 1);
++            } else {
++                DrawFormattedText("#X#Y#F2/2", 296, 42, SELECT_CHAR_NAME_FONT_BANK);
++                DrawStagePageArrow(304, 50, 0);
++            }
++        }
++#endif
++#endif
+         return stageIndex;
+     }
+     return 0;
+@@ -923,6 +979,28 @@
+     gPacketCursor = poly;
+ }
+ 
++
++#ifdef TARGET_PC
++#ifndef VERSION_JP
++/* The bitmap DrawFormattedText has no up/down arrow; draw one flat triangle without altering any texture. */
++static void DrawStagePageArrow(int x, int y, int down)
++{
++    POLY_F3 arrow;
++    int baseY;
++
++    SetPolyF3(&arrow);
++    setRGB0(&arrow, 0xff, 0xff, 0xff);
++    if (down) {
++        baseY = y - 6;
++    } else {
++        baseY = y + 6;
++    }
++    setXY3(&arrow, x, y, x - 6, baseY, x + 6, baseY);
++    DrawPrim(&arrow);
++}
++#endif
++#endif
++
+ #ifndef VERSION_JP
+ int StepStageSelectCursor(int selectMode, int stageIndex, int horizontal, int vertical)
+ {
+@@ -930,24 +1008,86 @@
+     int prevIndex;
+ 
+ #ifdef TARGET_PC
+-    if (count == 10) {
+-        /* The eight as ever; down from either column's last row is the extras' row below it (Stage 18 under the
+-         * first column, the open world under the second), left and right cross between the two, and up or down
+-         * from one returns to its column. */
+-        if (stageIndex >= 8) {
+-            if (horizontal != 0)
+-                return stageIndex == 8 ? 9 : 8;
+-            if (vertical > 0)
+-                return stageIndex == 8 ? 0 : STAGE_SELECT_ROWS_PER_COL;
+-            return vertical < 0 ? (stageIndex == 8 ? 3 : 7) : stageIndex;
+-        }
+-        if (vertical > 0 && (stageIndex == 3 || stageIndex == 7)) {
+-            return stageIndex == 3 ? 8 : 9;
+-        }
+-        count = 8;
+-    } else if (stageIndex >= count) {
+-        stageIndex = 0; /* the extras turned off with Stage 18 chosen */
++    if (SelectStageConfirmDelay()) return stageIndex;
++
++    if (PC_EXTRAS && gStageSelectLayouts[selectMode] == gStageSelectLayoutVs) {
++        int totalCount = STAGE_SELECT_PAGE_SIZE + STAGE_SELECT_VS_EXTRA_COUNT -
++            (WarriorDwellingAllowed() ? 0 : 1);
++        int page;
++        int local;
++        int pageBase;
++        int sourceColumn;
++        int sourceRow;
++        int validInPage;
++        int destColumn;
++        int destCount;
++        int destRow;
++
++        if (stageIndex < 0) stageIndex = 0;
++        if (stageIndex >= totalCount) stageIndex = 0;
++        page = stageIndex / STAGE_SELECT_PAGE_SIZE;
++        local = stageIndex % STAGE_SELECT_PAGE_SIZE;
++        pageBase = page * STAGE_SELECT_PAGE_SIZE;
++        sourceColumn = local / STAGE_SELECT_ROWS_PER_COL;
++        sourceRow = local % STAGE_SELECT_ROWS_PER_COL;
++        validInPage = totalCount - pageBase;
++        if (validInPage < 0) validInPage = 0;
++        if (validInPage > STAGE_SELECT_PAGE_SIZE) validInPage = STAGE_SELECT_PAGE_SIZE;
++
++        /* LEFT/RIGHT stays in this page; short right columns clamp instead of reaching invalid slots. */
++        if (horizontal != 0) {
++            destColumn = sourceColumn + (horizontal > 0 ? 1 : -1);
++            if (destColumn < 0) destColumn = 0;
++            if (destColumn >= 1) destColumn = 1;
++            destCount = validInPage - destColumn * STAGE_SELECT_ROWS_PER_COL;
++            if (destCount < 0) destCount = 0;
++            if (destCount > STAGE_SELECT_ROWS_PER_COL) destCount = STAGE_SELECT_ROWS_PER_COL;
++            if (destCount == 0) return stageIndex;
++            destRow = sourceRow;
++            if (destRow >= destCount) destRow = destCount - 1;
++            return pageBase + destColumn * STAGE_SELECT_ROWS_PER_COL + destRow;
++        }
++
++        if (vertical > 0) {
++            if (page == 0 && sourceRow == STAGE_SELECT_ROWS_PER_COL - 1 &&
++                (stageIndex == 3 || stageIndex == 7)) {
++                int page2Count = totalCount - STAGE_SELECT_PAGE_SIZE;
++                if (page2Count <= 0) return stageIndex;
++                if (page2Count <= STAGE_SELECT_ROWS_PER_COL) return STAGE_SELECT_PAGE_SIZE;
++                return STAGE_SELECT_PAGE_SIZE + sourceColumn * STAGE_SELECT_ROWS_PER_COL;
++            }
++            if (page == 0) {
++                if (sourceRow == STAGE_SELECT_ROWS_PER_COL - 1) {
++                    return sourceColumn * STAGE_SELECT_ROWS_PER_COL; /* original full-page wrap */
++                }
++                if (stageIndex + 1 >= totalCount) return stageIndex;
++                return stageIndex + 1;
++            }
++            /* Page 2 is short: clamp at the last valid entry rather than entering reserved slots. */
++            destCount = validInPage - sourceColumn * STAGE_SELECT_ROWS_PER_COL;
++            if (destCount < 0) destCount = 0;
++            if (destCount > STAGE_SELECT_ROWS_PER_COL) destCount = STAGE_SELECT_ROWS_PER_COL;
++            if (sourceRow + 1 >= destCount) return stageIndex;
++            return stageIndex + 1;
++        }
++        if (vertical < 0) {
++            if (page == 1 && sourceRow == 0) {
++                return (sourceColumn == 1 ? 7 : 3); /* top of Page 2 -> bottom of Page 1, preserve column */
++            }
++            if (page == 1) {
++                if (sourceRow > 0) return stageIndex - 1;
++                return stageIndex;
++            }
++            if (page == 0) {
++                if (sourceRow == 0) return pageBase + sourceColumn * STAGE_SELECT_ROWS_PER_COL +
++                    STAGE_SELECT_ROWS_PER_COL - 1;
++                if (stageIndex - 1 < 0) return 0;
++                return stageIndex - 1;
++            }
++        }
++        return stageIndex;
+     }
++    if (!PC_EXTRAS && stageIndex >= STAGE_SELECT_PAGE_SIZE) stageIndex = 0;
++    if (stageIndex >= count) stageIndex = 0; /* extras turned off or invalid saved selection */
+ #endif
+     switch (count) {
+     case 8:
+--- a/include/select_ui.h
++++ b/include/select_ui.h
+@@ -21,6 +21,9 @@
+ int UpdateAndDrawSelectScreenUi(int mode, int leftArg, int rightArg);
+ void UpdateAndDrawWeaponConfirmStamp(int side);
+ int StepStageSelectCursor(int selectMode, int stageIndex, int horizontal, int vertical);
++#ifdef TARGET_PC
++int SelectStageConfirmDelay(void);
++#endif
+ 
+ void DrawRotatedTexturedQuad(RotatedTexturedQuad *quad, int rx, int ry, int rz, int x, int y);
+ 
+--- a/src/select_scene.c
++++ b/src/select_scene.c
+@@ -1524,6 +1524,13 @@
+     SetRendererDaytime(GetDaytimeOption());
+ }
+ 
++#ifdef TARGET_PC
++int SelectStageConfirmDelay(void)
++{
++    return gSelectStageSubState == SELECT_STAGE_CONFIRM_DELAY;
++}
++#endif
++
+ int GetSelectedStageIndex(void)
+ {
+     int stageIndex;
+--- a/src/menu_state.c
++++ b/src/menu_state.c
+@@ -428,22 +428,38 @@
+             gPrevStageId = stage;
+         } else if (gPlayMode == PLAY_MODE_VS) {
+             int stage;
++#ifdef TARGET_PC
++            int selectedStage;
++#endif
+ 
+ #ifdef TARGET_PC
+             gVsOpenWorld = 0;
+             gPortalCooldown = 0;
+             gPortalDisarmed = 0;
+-            if (PC_EXTRAS && GetSelectedStageIndex() == 8) {
+-                stage = 18; /* the extras' ninth row (select_ui.c) */
+-            } else if (PC_EXTRAS && GetSelectedStageIndex() == 9) {
+-                stage = 10; /* the tenth: the castle's hub, its portals open */
++            selectedStage = GetSelectedStageIndex();
++            if (!PC_EXTRAS && selectedStage >= 8) selectedStage = 0;
++            if (selectedStage < 0) selectedStage = 0;
++            if (PC_EXTRAS && selectedStage == 8) {
++                stage = 18; /* DESERTED CASTLE */
++            } else if (PC_EXTRAS && selectedStage == 9) {
++                stage = 10; /* CASTLE GROUNDS: castle hub, portals open */
+                 gVsOpenWorld = 1;
++            } else if (PC_EXTRAS && selectedStage == 10) {
++                stage = STAGE_ID_SLASH; /* DOJO */
++            } else if (PC_EXTRAS && selectedStage == 11) {
++                stage = 11; /* HELIPAD */
++            } else if (PC_EXTRAS && selectedStage == 12) {
++                stage = 13; /* GRAVEYARD */
++            } else if (PC_EXTRAS && selectedStage == 13 && gPovModeEnabled == 0) {
++                stage = STAGE_ID_WARRIORS_DWELLING; /* WARRIOR'S DWELLING: non-POV VS */
+             } else
+ #endif
+             if (gPovModeEnabled == 1) {
++#ifdef TARGET_PC
++                stage = gPovStageSelectTable[selectedStage];
++#else
+                 stage = gPovStageSelectTable[GetSelectedStageIndex()];
++#endif
+             } else {
++#ifdef TARGET_PC
++                stage = gVsStageSelectTable[selectedStage];
++#else
+                 stage = gVsStageSelectTable[GetSelectedStageIndex()];
++#endif
+             }
+             gCurrentStageId = stage;
+             gPrevStageId = stage;
+--- a/src/stage_tables.c
++++ b/src/stage_tables.c
+@@ -191,10 +191,10 @@
+     /* Stage 20 */
+     {
+-        { {   -2000,      0,       0 }, {    2000,      0,       0 } },
+-        { {   -2000,      0,       0 }, {    2000,      0,       0 } },
+-        { {   -2000,      0,       0 }, {    2000,      0,       0 } },
+-        { {   -2000,      0,       0 }, {    2000,      0,       0 } },
++        { {       0,      0,       0 }, {       0,      0,    5000 } },
++        { {       0,      0,       0 }, {       0,      0,    5000 } },
++        { {       0,      0,       0 }, {       0,      0,    5000 } },
++        { {       0,      0,       0 }, {       0,      0,    5000 } },
+     },
+
+@@ -198,10 +198,10 @@
+     /* Stage 21 */
+     {
+-        { {  -41700,      0,  -22300 }, {   22500,      0,   28800 } },
+-        { {   22500,      0,   28800 }, {  -41700,      0,  -22300 } },
++        { {   -6300,      0,    6300 }, {  -16100,      0,    9600 } },
++        { {  -16100,      0,    9600 }, {   -6300,      0,    6300 } },
+         { {   -6300,      0,    6300 }, {  -16100,      0,    9600 } },
+         { {  -16100,      0,    9600 }, {   -6300,      0,    6300 } },
+     },
+
+--- a/src/stage_light.c
++++ b/src/stage_light.c
+@@ -2,6 +2,7 @@
+  * fighter and stage light slots; HSV and RGB conversion in Q12; the special light slot. */
+ #include <sys/types.h>
+ #include <libgte.h>
++#include "stage_id.h"
+ #include "fighter_pose.h"
+ #include "fighter_skeleton.h"
+ #include "fog.h"
+@@ -173,7 +174,7 @@
+ int gStageSkyClearRgb[STAGE_LIGHT_PRESET_COUNT] = {
+     0x9d9d9d, 0x9d9d9d, 0x9d9d9d, 0x9d9d9d, 0x9d9d9d, 0x9d9d9d, 0x9d9d9d, 0x9d9d9d, 0x9d9d9d,
+     0x9d9d9d, 0x9d9d9d, 0x000000, 0x8b3006, 0x9d9d9d, 0x9d9d9d, 0x000000, 0x9d9d9d, 0x9d9d9d,
+-    0x000000, 0x222424, 0x000000, 0x9d9d9d, 0x9d9d9d, 0x000000, 0x140400, 0x0e0014, 0x000000,
++    0x000000, 0x222424, 0x9d9d9d, 0x9d9d9d, 0x9d9d9d, 0x000000, 0x140400, 0x0e0014, 0x000000,
+ };
+ /* Per-stage primary directional light azimuth angles (4096 = 360 deg). */
+ unsigned short gStageLightYaws[STAGE_LIGHT_YAW_COUNT] = {
+@@ -215,6 +216,11 @@
+     } else {
+         clearRgb = 0;
+     }
++#ifdef TARGET_PC
++    if (scene == STAGE_ID_SLASH) {
++        clearRgb = gStageSkyClearRgb[scene]; /* Dojo is enclosed; its clear is not a black skybox. */
++    }
++#endif
+     SetStageClearAndFogColor(clearRgb);
+ }
+ 
+
+--- a/src/collision.c
++++ b/src/collision.c
+@@ -78,9 +78,11 @@
+     int height;
+     SVECTOR *normal;
+ 
+     if ((gFighters[side].animInfo->flags & ANIM_FLAG_HOMING_JUMP) ||
+-        gPlayMode == PLAY_MODE_SLASH || gCurrentStageId == STAGE_ID_PULSING_RED_LIGHT) {
++        gPlayMode == PLAY_MODE_SLASH || gCurrentStageId == STAGE_ID_PULSING_RED_LIGHT ||
++        gCurrentStageId == STAGE_ID_SLASH) {
+         return -1;
+     }
+ 
+     height = QueryFloorHeight(points[side][1].x, points[side][1].y, points[side][1].z);
+--- a/src/combat_state.c
++++ b/src/combat_state.c
+@@ -720,8 +720,14 @@
+     case PLAY_MODE_VS:
+         if (gPovModeEnabled == 1)
+             break;
+         EnableCdSpuAudio();
++#ifdef TARGET_PC
++        if (gCurrentStageId == STAGE_ID_SLASH) {
++            StartXaTrack(XA_TRACK_SLASH_BGM);
++        } else
++#endif
+         StartXaTrack((gCombatRoundCounter & 1) ? XA_TRACK_VS_BGM_A : XA_TRACK_VS_BGM_B);
+         break;
+ 
+     case PLAY_MODE_PRACTICE:
+
+--- a/src/font_hud.c
++++ b/src/font_hud.c
+@@ -588,3 +588,52 @@
+     if (gFontCursorX >= 640) {
+         gFontCursorX = 0;
+         gFontCursorY += gFontGlyphHeight;
+     }
+ }
++
++/* Width in display pixels for simple uppercase/lowercase/space literal text in one font bank.
++ * Uses the same per-glyph advances + space advance + bank offset as AppendBitmapGlyph. */
++int SimpleFontTextWidth(const char *text, int fontBank)
++{
++    int width = 0;
++    int bankOffset;
++    unsigned char glyph;
++    unsigned char ch;
++
++    bankOffset = fontBank ? FONT_BANK_ALT_OFFSET : 0;
++    while ((ch = *text++) != '\0') {
++        glyph = ch;
++        switch (ch) {
++        case '.': glyph = 0; break;
++        case '!': glyph = 1; break;
++        case '?': glyph = 2; break;
++#ifndef VERSION_JP
++        case '`': glyph = 65; break;
++        case '"': glyph = 66; break;
++        case '\'': glyph = 67; break;
++        case ',': glyph = 68; break;
++        case '-': glyph = 69; break;
++#endif
++        default:
++            if ((unsigned char)(glyph - '0') < 10) {
++                glyph -= '0' - 3;
++            } else if ((unsigned char)(glyph - 'A') < 26) {
++                glyph -= 'A' - 13;
++#ifndef VERSION_JP
++            } else if ((unsigned char)(glyph - 'a') < 26) {
++                glyph -= 'a' - 39;
++#endif
++            } else if (glyph != ' ') {
++                glyph = FONT_GLYPH_SPACE;
++            }
++            break;
++        }
++        if (glyph == FONT_GLYPH_SPACE || ch == ' ') {
++            width += 8;
++        } else {
++            width += gFontGlyphAdvances[glyph + bankOffset];
++        }
++    }
++    return width;
++}
+
+
+--- a/include/font_hud.h
++++ b/include/font_hud.h
+@@ -5,6 +5,7 @@
+ #define FONT_GLYPH_SPACE 255 /* the glyph code drawn as a space */
+ 
+ extern short gFontGlyphAdvances[];
++int SimpleFontTextWidth(const char *text, int fontBank);
+ 
+ void DrawFormattedText(char *format, ...);
+ void AppendBitmapGlyph(unsigned char glyph);
+
+--- a/src/combat_state.c
++++ b/src/combat_state.c
+@@ -127,7 +127,11 @@
+     SoundLoadRequest request;
+     int headerSize;
+ 
+     gMenuSoundBanksLoaded = 0;
+     WaitCdIdle();
+     request.cdBuffer = DYNAMIC_LOAD_BUFFER;
+     request.headerWork = gSoundVabHeaderWork;
+-    InitSoundSystem(gCurrentStageId);
++    if (gCurrentStageId == STAGE_ID_SLASH) {
++        InitSoundSystem(-1); /* VS on Dojo uses normal match sounds; Slash uses LoadSlashModeSoundBanks. */
++    } else {
++        InitSoundSystem(gCurrentStageId);
++    }
+ 
+     request.mode = SOUND_LOAD_WEAPON_PAIR;
+     if (gPlayMode == PLAY_MODE_PRACTICE) {
+
+--- a/src/story_state.c
++++ b/src/story_state.c
+@@ -1227,18 +1227,21 @@
+ #endif
+-    EnableCdSpuAudio();
+     DrawSync(0);
+ #ifdef VERSION_JP
+     savedDisp = *disp;
+     do {
+         PrepareMoviePlayback(movieId, DYNAMIC_LOAD_BUFFER);
+-    } while (StartMoviePlayback() != 0 && RunMoviePlaybackLoop(disp) == 0);
++    } while (StartMoviePlayback() != 0 && (EnableCdSpuAudio(), RunMoviePlaybackLoop(disp) == 0));
+     *disp = savedDisp;
+ #else
+     savedDisp[0] = db[0].disp;
+     savedDisp[1] = db[1].disp;
+     savedDraw[0] = db[0].draw;
+     savedDraw[1] = db[1].draw;
+     do {
+         PrepareMoviePlayback(movieId, DYNAMIC_LOAD_BUFFER);
+-    } while (StartMoviePlayback() != 0 && RunMoviePlaybackLoop() == 0);
++    } while (StartMoviePlayback() != 0 && (EnableCdSpuAudio(), RunMoviePlaybackLoop() == 0));
+     db[0].disp = savedDisp[0];
+     db[1].disp = savedDisp[1];
+     db[0].draw = savedDraw[0];
+     db[1].draw = savedDraw[1];
+ #endif
+
+--- a/src/sound.c
++++ b/src/sound.c
+@@ -195,1 +195,1 @@
+-    18, SOUND_AMBIENT_FILE_NONE, 19, 20, SOUND_AMBIENT_FILE_NONE, 21, 22,
++    18, SOUND_AMBIENT_FILE_NONE, SOUND_AMBIENT_FILE_NONE, 20, SOUND_AMBIENT_FILE_NONE, 21, 22,
+
+--- a/src/story_state.c
++++ b/src/story_state.c
+@@ -209,7 +209,11 @@
+     InitStageSnowIfEnabled();
+     LoadDialogueSoundBank();
+-    InitStoryCutscene(gStoryBoutIndex - 1, gSelectedFighter[0] % PLAYABLE_CHARACTER_COUNT, DYNAMIC_LOAD_BUFFER);
++    {
++        int variant = gSelectedFighter[0] % PLAYABLE_CHARACTER_COUNT;
++        if (variant < 0 || variant >= PLAYABLE_CHARACTER_COUNT) variant = 0; /* VS/boss model in Story mode */
++        InitStoryCutscene(gStoryBoutIndex - 1, variant, DYNAMIC_LOAD_BUFFER);
++    }
+     StartStageAmbientSounds();
+
+--- a/src/story_cutscene.c
++++ b/src/story_cutscene.c
+@@ -130,4 +130,9 @@
+     ReadCdFileSync(scene + CD_FILE_CUTSCENE_BASE, data);
+     header = (CutsceneArchiveHeader *)data;
++    if (variant < 0 || variant >= PLAYABLE_CHARACTER_COUNT) {
++        gCutsceneVariant = NULL;
++        return;
++    }
+     variantWords = (int *)((SceneVariant *)(data + header->variantTableOffset) + variant);
+     gCutsceneVariant = (SceneVariant *)variantWords;
+     if (*variantWords != 0) {
+@@ -300,6 +303,9 @@
+ int UpdateStoryCutscene(void)
+ {
++    if (gCutsceneVariant == NULL) {
++        return STORY_CUTSCENE_FINISHED;
++    }
+     short *cameraKey;
+     int frameLimit;
+     int nextFrame;

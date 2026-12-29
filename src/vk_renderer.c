@@ -587,12 +587,30 @@ static void HwVramRead(int x, int y, int w, int h)
     SyncRect(x, y, w, h);
 }
 
-static int SurfaceFor(const GpuDrawState *st)
+static int SurfaceFor(const GpuVertex in[3], const GpuDrawState *st)
 {
     int i;
+    float minX = in[0].x, maxX = in[0].x, minY = in[0].y, maxY = in[0].y;
     for (i = SURFACE_FB0; i <= SURFACE_FB1; i++) {
         Surface *s = &V.surfaces[i];
         if (st->clipX1 >= s->x && st->clipY1 >= s->y && st->clipX2 < s->x + s->w && st->clipY2 < s->y + s->h) {
+            return i;
+        }
+    }
+    /* A drawing area spanning both buffers (the menus and the opening, whose clip is the whole
+     * 640x480 display) sends every primitive to the video-memory surface, but a 240-line display is
+     * shown from a buffer's own surface: the picture would never arrive. A primitive wholly inside
+     * one buffer belongs to that buffer whatever the clip says (the scissor still clips it there). */
+    for (i = 1; i < 3; i++) {
+        if (in[i].x < minX) minX = in[i].x;
+        if (in[i].x > maxX) maxX = in[i].x;
+        if (in[i].y < minY) minY = in[i].y;
+        if (in[i].y > maxY) maxY = in[i].y;
+    }
+    for (i = SURFACE_FB0; i <= SURFACE_FB1; i++) {
+        Surface *s = &V.surfaces[i];
+        if (minX >= (float)s->x && maxX <= (float)(s->x + s->w) && minY >= (float)s->y &&
+            maxY <= (float)(s->y + s->h)) {
             return i;
         }
     }
@@ -636,7 +654,7 @@ static void Draw(int surfaceIndex, int pipe, int pass, const VkRect2D *scissor, 
 
 static void HwTriangle(const GpuVertex in[3], const GpuDrawState *st)
 {
-    int index = SurfaceFor(st);
+    int index = SurfaceFor(in, st);
     Surface *s = &V.surfaces[index];
     Vertex v[3];
     VkRect2D scissor;

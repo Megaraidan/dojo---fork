@@ -365,8 +365,8 @@ void CdVerticalBlank(void)
 #define ST_SECTOR_OFFSET 2
 #define ST_SECTOR_SIZE   3
 #define ST_FRAME_NO      4
-#define SUBMODE_AUDIO    0x04
-#define SUBMODE_DATA     0x08
+#define SUBMODE_AUDIO    0x20
+#define SUBMODE_DATA     0x40
 #define STREAM_POLL_LINES 16 /* about what a poll of an empty ring takes the console */
 
 static struct {

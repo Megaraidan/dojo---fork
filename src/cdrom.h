@@ -9,5 +9,8 @@ int CdReadRawSector(int lba, unsigned char *out);
 void CdVerticalBlank(void);
 /* An XA stream's sector under the head, for the audio decoder (xa.c). */
 void CdXaSector(const unsigned char *raw);
+/* Extra gain on the decoded XA contribution (1 = unity), for the jukebox to duck the disc music
+ * while a custom track plays; the CD stream itself is untouched. */
+void CdAudioSetGain(float gain);
 
 #endif

@@ -12,6 +12,11 @@
 #include "online.h"
 #include "input.h"
 #include "pc_gameui.h"
+#include "pc_rules.h" /* g_charSelectLayout: kept in step with the setting below */
+#include "jukebox.h"
+
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h" /* vendored single header (like dr_mp3.h/stb_vorbis.h): system-font text for the overlay */
 
 #define BACK_HOLD_MS 2000
 #define TOAST_MS     5000
@@ -20,13 +25,22 @@
 #define CAPTURE_MS   6000
 
 typedef enum Page {
-    PAGE_MAIN, PAGE_OPTIONS, PAGE_CONTROLS, PAGE_ONLINE, PAGE_PRIVATE, PAGE_CODE, PAGE_WAIT, PAGE_REPLAYS, PAGE_COUNT
+    PAGE_MAIN, PAGE_OPTIONS, PAGE_CONTROLS, PAGE_ONLINE, PAGE_PRIVATE, PAGE_CODE, PAGE_WAIT, PAGE_REPLAYS,
+    PAGE_JUKEBOX, PAGE_JUKEBOX_TRACKS, PAGE_COUNT
 } Page;
 
-enum { MAIN_RESUME, MAIN_ONLINE, MAIN_OPTIONS, MAIN_CONTROLS, MAIN_QUIT, MAIN_COUNT };
+enum { MAIN_RESUME, MAIN_ONLINE, MAIN_OPTIONS, MAIN_CONTROLS, MAIN_JUKEBOX, MAIN_QUIT, MAIN_COUNT };
+enum {
+    JB_ENABLE, JB_MUTE, JB_VOLUME, JB_SYSTEM, JB_PLAYTHROUGH, JB_TRACK, JB_PREV, JB_NEXT, JB_PLAYPAUSE, JB_RESCAN,
+    JB_TARGET_FIRST
+};
+/* The tracks page's fixed rows are computed from the filtered track count (sJukeboxTrackRows). */
+static int sJukeboxTarget, sJukeboxFilter, sJukeboxTrackRows;
+static char sJukeboxTracksTitle[64];
 enum {
     OPT_FPS, OPT_SCALE, OPT_ASPECT, OPT_RENDERER, OPT_DOWNSAMPLE, OPT_CRT, OPT_CURVATURE, OPT_DISPLAY, OPT_VSYNC,
-    OPT_VOLUME, OPT_COUNTER, OPT_DELAY, OPT_QUICK_PING, OPT_FIRST_TO, OPT_FIX_BUGS, OPT_EXTRAS, OPT_BLOOD, OPT_BACK,
+    OPT_VOLUME, OPT_COUNTER, OPT_DELAY, OPT_QUICK_PING, OPT_FIRST_TO, OPT_FIX_BUGS, OPT_EXTRAS, OPT_BLOOD,
+    OPT_CHAR_SELECT_LAYOUT, OPT_BACK,
     OPT_COUNT
 };
 /* The controls page: the devices and rumble, then a row of bindings for each console button. */
@@ -46,15 +60,22 @@ enum { WAIT_LEAVE, WAIT_WATCH, WAIT_COUNT };
 
 /* The replays page's rows are the replays found, then Back. */
 static int sRowCounts[PAGE_COUNT] = {MAIN_COUNT, OPT_COUNT,  CTL_COUNT,  ONLINE_ROW_COUNT,
-                                     PRIVATE_COUNT, CODE_COUNT, WAIT_COUNT, 1};
+                                     PRIVATE_COUNT, CODE_COUNT, WAIT_COUNT, 1, JB_TARGET_FIRST + 1, 6};
 static const char *const sTitles[PAGE_COUNT] = {"DOJO",          "OPTIONS",      "CONTROLS",    "PLAY ONLINE",
-                                                "PRIVATE MATCH", "ENTER A CODE", "PLAY ONLINE", "REPLAYS"};
+                                                "PRIVATE MATCH", "ENTER A CODE", "PLAY ONLINE", "REPLAYS",
+                                                "JUKEBOX", "JUKEBOX"};
 static char sReplays[REPLAYS_SHOWN][96];
 static int sReplayCount;
-static const char *const sMainLabels[MAIN_COUNT] = {"Resume", "Play online", "Options", "Controls", "Quit game"};
+static const char *const sMainLabels[MAIN_COUNT] = {"Resume", "Play online", "Options",
+                                                     "Controls", "Jukebox", "Quit game"};
+static const char *const sJukeboxLabels[JB_TARGET_FIRST] = {"Custom music",    "Muted",      "Music volume",
+                                                               "Assignments",   "Play through breaks", "Now playing",
+                                                               "Previous track", "Next track", "Play / Pause",
+                                                               "Rescan folders"};
+static const char *const sJukeboxTracksFixed[5] = {"Order", "Repeat", "Assignment", "Restart", "Back"};
 static const char *const sOptionLabels[OPT_COUNT] = {
     "Frame rate", "Resolution", "Aspect ratio", "Renderer", "Downsampling", "CRT", "CRT curvature", "Display",
-    "VSync", "Volume", "Frame counter", "Online input delay", "Quick play filter", "Private match set", "Original bugs", "Extras", "Blood", "Back",
+    "VSync", "Volume", "Frame counter", "Online input delay", "Quick play filter", "Private match set", "Original bugs", "Extras", "Blood", "Char select layout", "Back",
 };
 static const char *const sControlLabels[CTL_BIND] = {
     "Player 1 gamepad", "Player 2 gamepad", "Keyboard & mouse", "Left stick moves", "Stick dead zone", "Rumble",
@@ -84,7 +105,7 @@ static Uint64 sBackSince;    /* when Back went down, or 0 */
 static int sBackDone;        /* the hold did its work: nothing more until Back is let go */
 static int sBackShown;       /* the hold's progress in percent, as drawn */
 static char sToast[160];
-static Uint64 sToastUntil;
+static Uint64 sToastUntil, sToastAt;
 static char sBanner[160];
 static OnlineState sLastOnline = ONLINE_OFF;
 static int sStickY, sStickX; /* -1, 0, 1: the stick's direction, for a step only on a new push */
@@ -153,8 +174,22 @@ void OverlayOpen(void)
 static void Toast(const char *text)
 {
     snprintf(sToast, sizeof(sToast), "%s", text);
-    sToastUntil = SDL_GetTicksNS() + (Uint64)TOAST_MS * 1000000ull;
+    sToastAt = SDL_GetTicksNS();
+    sToastUntil = sToastAt + (Uint64)TOAST_MS * 1000000ull;
     sDirty = 1;
+}
+
+void OverlayToast(const char *text)
+{
+    char buf[160];
+    size_t n = strlen(text);
+    if (n > 72) { /* the top-left toast has room for about 72 debug-font characters */
+        memcpy(buf, text, 69);
+        memcpy(buf + 69, "...", 4);
+    } else {
+        snprintf(buf, sizeof(buf), "%s", text);
+    }
+    Toast(buf);
 }
 
 void PcGameMenu(const char *title, const char *const *items, int count, int cursor)
@@ -209,6 +244,16 @@ static void Back(void)
         Go(PAGE_MAIN);
         sRow = MAIN_CONTROLS;
         break;
+    case PAGE_JUKEBOX:
+        Go(PAGE_MAIN);
+        sRow = MAIN_JUKEBOX;
+        break;
+    case PAGE_JUKEBOX_TRACKS:
+        Go(PAGE_JUKEBOX);
+        sRow = JB_TARGET_FIRST +
+               (sJukeboxTarget >= JB_TARGET_FIRST_GAMEMODE ? sJukeboxTarget - JB_TARGET_FIRST_GAMEMODE
+                                                           : sJukeboxTarget);
+        break;
     case PAGE_ONLINE:
         Go(PAGE_MAIN);
         sRow = MAIN_ONLINE;
@@ -257,37 +302,37 @@ static void ChangeOption(int dir)
         sApply(OVERLAY_CHANGE_FPS);
         break;
     case OPT_SCALE:
-        if (!sContext.vulkan) {
+        if (!sContext.hardware) {
             return;
         }
         s->scale = Step(s->scale, dir ? dir : 1, 1, 8);
         sApply(OVERLAY_CHANGE_SCALE);
         break;
     case OPT_ASPECT:
-        if (!sContext.vulkan) {
+        if (!sContext.hardware) {
             return;
         }
         s->aspect = Step(s->aspect, dir ? dir : 1, 0, SETTINGS_ASPECT_COUNT - 1);
         break;
     case OPT_RENDERER:
-        s->software = !s->software;
+        s->renderer = Step(s->renderer, dir ? dir : 1, 0, SETTINGS_RENDERER_COUNT - 1);
         break;
     case OPT_DOWNSAMPLE:
-        if (!sContext.vulkan) {
+        if (!sContext.hardware) {
             return;
         }
         s->downsample = Step(s->downsample, dir ? dir : 1, 0, SETTINGS_DOWNSAMPLE_COUNT - 1);
         sApply(OVERLAY_CHANGE_PICTURE);
         break;
     case OPT_CRT:
-        if (!sContext.vulkan) {
+        if (!sContext.hardware) {
             return;
         }
         s->crt = Step(s->crt, dir ? dir : 1, 0, SETTINGS_CRT_COUNT - 1);
         sApply(OVERLAY_CHANGE_PICTURE);
         break;
     case OPT_CURVATURE:
-        if (!sContext.vulkan) {
+        if (!sContext.hardware) {
             return;
         }
         s->crtCurvature = !s->crtCurvature;
@@ -320,6 +365,10 @@ static void ChangeOption(int dir)
     case OPT_BLOOD:
         s->jpBlood = !s->jpBlood;
         sApply(OVERLAY_CHANGE_RULES);
+        break;
+    case OPT_CHAR_SELECT_LAYOUT:
+        s->charSelectLayout = Step(s->charSelectLayout, dir ? dir : 1, 0, SETTINGS_CHAR_SELECT_LAYOUT_COUNT - 1);
+        g_charSelectLayout = s->charSelectLayout; /* live: the select screen reads it per frame */
         break;
     case OPT_DELAY:
         s->onlineDelay = Step(s->onlineDelay, dir ? dir : 1, -1, 8); /* the next match on */
@@ -398,6 +447,162 @@ static void ChangeControl(int dir)
             Back();
         }
         return;
+    }
+    sDirty = 1;
+}
+
+/* Left or right (dir -1 or 1), or confirm (dir 0), on the jukebox page: the music settings go through
+ * the host (OVERLAY_CHANGE_JUKEBOX, saved with the rest on close); prev/next/pause/rescan act on the
+ * host jukebox directly, previewing tracks while the game waits under the menu. */
+static int JukeboxBackRow(void)
+{
+    return JB_TARGET_FIRST + JukeboxTargetCount();
+}
+
+static void JukeboxEnterTracks(int target)
+{
+    sJukeboxTarget = target;
+    sJukeboxFilter = 0;
+    sJukeboxTrackRows = JukeboxLibraryCount(0);
+    sRowCounts[PAGE_JUKEBOX_TRACKS] = sJukeboxTrackRows + 6;
+    snprintf(sJukeboxTracksTitle, sizeof(sJukeboxTracksTitle), "%s", JukeboxTargetName(target));
+    Go(PAGE_JUKEBOX_TRACKS);
+    sRow = 0;
+}
+
+static void JukeboxRefreshTracks(void)
+{
+    int playlists = JukeboxPlaylistCount();
+    if (sJukeboxFilter >= playlists) {
+        sJukeboxFilter = 0; /* the filtered playlist vanished in a rescan */
+    }
+    sJukeboxTrackRows = JukeboxLibraryCount(sJukeboxFilter);
+    sRowCounts[PAGE_JUKEBOX_TRACKS] = sJukeboxTrackRows + 6;
+    if (sRow >= sRowCounts[PAGE_JUKEBOX_TRACKS]) {
+        sRow = sRowCounts[PAGE_JUKEBOX_TRACKS] - 1;
+    }
+}
+
+/* Left or right (dir -1 or 1), or confirm (dir 0), on the jukebox page: the music settings go through
+ * the host (OVERLAY_CHANGE_JUKEBOX, saved with the rest on close); prev/next/pause/rescan act on the
+ * host jukebox directly. Target rows: confirm/right opens their track list; left cycles the target's
+ * assignment state (Folder default -> Custom -> Vanilla -> Mute). */
+static void ChangeJukebox(int dir)
+{
+    Settings *s = &g_settings;
+    if (sRow >= JB_TARGET_FIRST) {
+        int backRow = JukeboxBackRow();
+        if (sRow == backRow) {
+            if (dir == 0) {
+                Back();
+            }
+            return;
+        }
+        if (dir < 0) {
+            int target = JukeboxTargetAt(sRow - JB_TARGET_FIRST);
+            JukeboxTargetInfo in;
+            JukeboxGetTargetInfo(target, &in);
+            JukeboxSetTargetState(target, (in.state + 1) % 4);
+            sDirty = 1;
+        } else {
+            JukeboxEnterTracks(JukeboxTargetAt(sRow - JB_TARGET_FIRST));
+        }
+        return;
+    }
+    switch (sRow) {
+    case JB_ENABLE:
+        s->jukeboxEnabled = !s->jukeboxEnabled;
+        sApply(OVERLAY_CHANGE_JUKEBOX);
+        break;
+    case JB_MUTE:
+        JukeboxSetMuted(!JukeboxMuted());
+        break;
+    case JB_VOLUME:
+        s->jukeboxVolume += (dir ? dir : 1) * 10;
+        s->jukeboxVolume = s->jukeboxVolume < 0 ? 0 : (s->jukeboxVolume > 100 ? 100 : s->jukeboxVolume);
+        sApply(OVERLAY_CHANGE_JUKEBOX);
+        break;
+    case JB_PLAYTHROUGH:
+        JukeboxSetPlayThroughNone(!JukeboxPlayThroughNone());
+        break;
+    case JB_SYSTEM:
+        JukeboxSetCustomMode(JukeboxCustomMode() ? JB_SYSTEM_SCREEN : JB_SYSTEM_GAMEMODE);
+        sRowCounts[PAGE_JUKEBOX] = JB_TARGET_FIRST + JukeboxTargetCount() + 1;
+        if (sRow > JukeboxBackRow()) {
+            sRow = JukeboxBackRow();
+        }
+        break;
+    case JB_TRACK:
+        if (dir < 0) {
+            JukeboxPrev();
+        } else if (dir > 0) {
+            JukeboxNext();
+        } else {
+            JukeboxTogglePause();
+        }
+        break;
+    case JB_PREV:
+        JukeboxPrev();
+        break;
+    case JB_NEXT:
+        JukeboxNext();
+        break;
+    case JB_PLAYPAUSE:
+        JukeboxTogglePause();
+        break;
+    case JB_RESCAN:
+        if (dir == 0) {
+            JukeboxRescan();
+            Toast("Rescanning the music folders...");
+        }
+        break;
+    }
+    sDirty = 1;
+}
+
+/* Left or right (dir -1 or 1), or confirm (dir 0), on a target's track list: row 0 cycles the
+ * playlist filter, track rows toggle their checkbox, then Order/Repeat/Assignment/Back. */
+static void ChangeJukeboxTracks(int dir)
+{
+    int orderRow = 1 + sJukeboxTrackRows;
+    int repeatRow = orderRow + 1;
+    int stateRow = repeatRow + 1;
+    int restartRow = stateRow + 1;
+    int backRow = restartRow + 1;
+    JukeboxTargetInfo in;
+    if (sRow == 0) {
+        int n = JukeboxPlaylistCount();
+        int d = dir == 0 ? 1 : dir;
+        if (n > 0) {
+            sJukeboxFilter = ((sJukeboxFilter + d) % n + n) % n;
+        }
+        JukeboxRefreshTracks();
+    } else if (sRow <= sJukeboxTrackRows) {
+        const char *id = JukeboxLibraryTrack(sJukeboxFilter, sRow - 1);
+        if (id[0]) {
+            JukeboxToggleTrack(sJukeboxTarget, id);
+        }
+    } else if (sRow == orderRow) {
+        JukeboxGetTargetInfo(sJukeboxTarget, &in);
+        JukeboxSetTargetOrder(sJukeboxTarget,
+                              in.order == JB_ORDER_SHUFFLE ? JB_ORDER_SEQUENTIAL : JB_ORDER_SHUFFLE);
+    } else if (sRow == repeatRow) {
+        int r;
+        JukeboxGetTargetInfo(sJukeboxTarget, &in);
+        r = in.repeat + (dir < 0 ? 2 : 1);
+        JukeboxSetTargetRepeat(sJukeboxTarget, r % 3);
+    } else if (sRow == stateRow) {
+        JukeboxGetTargetInfo(sJukeboxTarget, &in);
+        JukeboxSetTargetState(sJukeboxTarget, (in.state + (dir < 0 ? 3 : 1)) % 4);
+    } else if (sRow == restartRow) {
+        JukeboxGetTargetInfo(sJukeboxTarget, &in);
+        JukeboxSetTargetRestart(sJukeboxTarget,
+                                 in.restart == JB_RESTART_RESTART ? JB_RESTART_RESUME : JB_RESTART_RESTART);
+    } else if (sRow == backRow) {
+        if (dir == 0) {
+            Back();
+            return;
+        }
     }
     sDirty = 1;
 }
@@ -522,6 +727,10 @@ static void Change(int dir)
             break;
         case MAIN_OPTIONS: Go(PAGE_OPTIONS); break;
         case MAIN_CONTROLS: Go(PAGE_CONTROLS); sCol = 0; break;
+        case MAIN_JUKEBOX:
+            sRowCounts[PAGE_JUKEBOX] = JB_TARGET_FIRST + JukeboxTargetCount() + 1;
+            Go(PAGE_JUKEBOX);
+            break;
         case MAIN_QUIT: SettingsSave(); sApply(OVERLAY_CHANGE_QUIT); break;
         }
         break;
@@ -530,6 +739,12 @@ static void Change(int dir)
         break;
     case PAGE_CONTROLS:
         ChangeControl(dir);
+        break;
+    case PAGE_JUKEBOX:
+        ChangeJukebox(dir);
+        break;
+    case PAGE_JUKEBOX_TRACKS:
+        ChangeJukeboxTracks(dir);
         break;
     case PAGE_ONLINE:
         if (dir != 0) {
@@ -845,6 +1060,100 @@ void OverlayFramePresented(void)
     }
 }
 
+static void JukeboxValue(int row, char *out, size_t size)
+{
+    const Settings *s = &g_settings;
+    JukeboxStatus st;
+    out[0] = 0;
+    if (row >= JB_TARGET_FIRST) {
+        int backRow = JB_TARGET_FIRST + JukeboxTargetCount();
+        JukeboxTargetInfo in;
+        if (row == backRow) {
+            return;
+        }
+        JukeboxGetTargetInfo(JukeboxTargetAt(row - JB_TARGET_FIRST), &in);
+        switch (in.state) {
+        case JB_STATE_VANILLA:
+            snprintf(out, size, "Vanilla");
+            break;
+        case JB_STATE_MUTE:
+            snprintf(out, size, "Muted");
+            break;
+        case JB_STATE_CUSTOM:
+            snprintf(out, size, "%d/%d tracks, %s, %s", in.found, in.assigned,
+                     in.order == JB_ORDER_SHUFFLE ? "Shuffle" : "Sequential",
+                     in.repeat == JB_REPEAT_ALL ? "Repeat All"
+                     : in.repeat == JB_REPEAT_THROUGH ? "Play Through"
+                                                      : "Repeat One");
+            break;
+        default:
+            snprintf(out, size, "Folder default");
+            break;
+        }
+        return;
+    }
+    switch (row) {
+    case JB_ENABLE:
+        snprintf(out, size, "%s", s->jukeboxEnabled ? "Custom" : "Vanilla");
+        break;
+    case JB_MUTE:
+        snprintf(out, size, "%s", JukeboxMuted() ? "On" : "Off");
+        break;
+    case JB_VOLUME:
+        snprintf(out, size, "%d%%", s->jukeboxVolume);
+        break;
+    case JB_SYSTEM:
+        snprintf(out, size, "%s", JukeboxCustomMode() ? "Per game mode" : "Per screen/stage");
+        break;
+    case JB_PLAYTHROUGH:
+        snprintf(out, size, "%s", JukeboxPlayThroughNone() ? "On" : "Off");
+        break;
+    case JB_TRACK:
+        JukeboxGetStatus(&st);
+        if (st.track[0]) {
+            snprintf(out, size, "%s: %s (%d/%d)%s", st.context, st.track, st.index, st.count,
+                     st.paused ? " (muted)" : "");
+        } else {
+            snprintf(out, size, "%s: no custom tracks", st.context);
+        }
+        break;
+    case JB_PLAYPAUSE:
+        JukeboxGetStatus(&st);
+        snprintf(out, size, "%s", st.paused ? "Muted" : (st.playing ? "Playing" : "Stopped"));
+        break;
+    default:
+        break;
+    }
+}
+
+static void JukeboxTracksValue(int row, char *out, size_t size)
+{
+    int orderRow = 1 + sJukeboxTrackRows;
+    int repeatRow = orderRow + 1;
+    int stateRow = repeatRow + 1;
+    int restartRow = stateRow + 1;
+    JukeboxTargetInfo in;
+    out[0] = 0;
+    if (row == 0) {
+        snprintf(out, size, "%s", JukeboxPlaylistName(sJukeboxFilter));
+        return;
+    }
+    if (row == orderRow || row == repeatRow || row == stateRow || row == restartRow) {
+        static const char *const repeatNames[3] = {"Repeat One", "Repeat All", "Play Through"};
+        static const char *const stateNames[4] = {"Folder default", "Custom", "Vanilla", "Mute"};
+        JukeboxGetTargetInfo(sJukeboxTarget, &in);
+        if (row == orderRow) {
+            snprintf(out, size, "%s", in.order == JB_ORDER_SHUFFLE ? "Shuffle" : "Sequential");
+        } else if (row == repeatRow) {
+            snprintf(out, size, "%s", repeatNames[in.repeat]);
+        } else if (row == restartRow) {
+            snprintf(out, size, "%s", in.restart == JB_RESTART_RESTART ? "Restart track" : "Resume");
+        } else {
+            snprintf(out, size, "%s", stateNames[in.state]);
+        }
+    }
+}
+
 static void OptionValue(int row, char *out, size_t size)
 {
     const Settings *s = &g_settings;
@@ -859,15 +1168,15 @@ static void OptionValue(int row, char *out, size_t size)
         }
         break;
     case OPT_SCALE:
-        if (!sContext.vulkan) {
+        if (!sContext.hardware) {
             snprintf(out, size, "1x (software renderer)");
         } else {
             snprintf(out, size, "%dx (%d lines)", s->scale, s->scale * 240);
         }
         break;
     case OPT_ASPECT:
-        if (!sContext.vulkan) {
-            snprintf(out, size, "4:3 (widescreen needs Vulkan)");
+        if (!sContext.hardware) {
+            snprintf(out, size, "4:3 (widescreen needs a GPU renderer)");
         } else if (s->aspect == SETTINGS_ASPECT_AUTO && sContext.displayW > 0) {
             snprintf(out, size, "Auto (%dx%d display)%s", sContext.displayW, sContext.displayH,
                      s->aspect != sContext.runningAspect ? "  (on restart)" : "");
@@ -877,31 +1186,36 @@ static void OptionValue(int row, char *out, size_t size)
                      s->aspect != sContext.runningAspect ? "  (on restart)" : "");
         }
         break;
-    case OPT_RENDERER:
-        if (!s->software && sContext.runningSoftware && !sContext.vulkan) {
-            /* Vulkan was asked for and this graphics card or driver can't give it: the picture is drawn on the CPU */
-            snprintf(out, size, "Vulkan not available here: software in use");
+    case OPT_RENDERER: {
+        static const char *const names[SETTINGS_RENDERER_COUNT] = {"Auto", "Vulkan", "OpenGL", "Software"};
+        if (sContext.rendererFailed && s->renderer == sContext.rendererStarted) {
+            /* The renderer asked for cannot be had here: the picture is drawn on the CPU */
+            snprintf(out, size, "%s not available here: software in use", names[sContext.rendererStarted]);
+        } else if (s->renderer == SETTINGS_RENDERER_AUTO) {
+            snprintf(out, size, "Auto (%s)", names[sContext.rendererRunning]);
+        } else if (s->renderer != sContext.rendererRunning) {
+            snprintf(out, size, "%s  (on restart)", names[s->renderer]);
         } else {
-            snprintf(out, size, "%s%s", s->software ? "Software" : "Vulkan",
-                     s->software != sContext.runningSoftware ? "  (on restart)" : "");
+            snprintf(out, size, "%s", names[s->renderer]);
         }
         break;
+    }
     case OPT_DOWNSAMPLE: {
         static const char *const names[SETTINGS_DOWNSAMPLE_COUNT] = {
             "Off (bilinear)", "Smooth (supersampled to the window)", "Native (the console's pixels, smoothed)"};
-        snprintf(out, size, "%s", !sContext.vulkan ? "Off (software renderer)"
+        snprintf(out, size, "%s", !sContext.hardware ? "Off (software renderer)"
                                   : s->crt ? "From the console's pixels (the CRT's)" : names[s->downsample]);
         break;
     }
     case OPT_CRT: {
         static const char *const names[SETTINGS_CRT_COUNT] = {"Off", "Scanlines", "Aperture grille",
                                                                "Shadow mask"};
-        snprintf(out, size, "%s", !sContext.vulkan ? "Off (software renderer)" : names[s->crt]);
+        snprintf(out, size, "%s", !sContext.hardware ? "Off (software renderer)" : names[s->crt]);
         break;
     }
     case OPT_CURVATURE:
         snprintf(out, size, "%s%s", s->crtCurvature ? "Curved" : "Flat",
-                 sContext.vulkan && !s->crt ? "  (with a CRT look)" : "");
+                 sContext.hardware && !s->crt ? "  (with a CRT look)" : "");
         break;
     case OPT_DISPLAY:
         snprintf(out, size, "%s", s->fullscreen ? "Full screen" : "Window");
@@ -925,6 +1239,12 @@ static void OptionValue(int row, char *out, size_t size)
     case OPT_BLOOD:
         snprintf(out, size, "%s", s->jpBlood ? "Amber, as in Japan (online: if both)" : "Red, as in the USA");
         break;
+    case OPT_CHAR_SELECT_LAYOUT: {
+        static const char *const names[SETTINGS_CHAR_SELECT_LAYOUT_COUNT] = {
+            "Mode 1: smaller boss icons", "Mode 2: shrunk icons + pullback"};
+        snprintf(out, size, "%s", names[s->charSelectLayout]);
+        break;
+    }
     case OPT_FIRST_TO:
         if (s->firstTo) {
             snprintf(out, size, "First to %d (when you host a private match)", s->firstTo);
@@ -991,18 +1311,601 @@ static void Fill(float x, float y, float w, float h, Uint8 r, Uint8 g, Uint8 b, 
     SDL_RenderFillRect(sDraw, &rect);
 }
 
+/* Non-ASCII overlay text (track names) via a system TTF: SDL's debug font is ASCII-only, so UTF-8
+ * titles showed as boxes. Fonts are picked by coverage, not mere existence: the primary must cover
+ * Cyrillic including Ukrainian (Io, Ie, I, Yi, Ghe), the secondary adds CJK. DOJO_FONT / DOJO_FONT_CJK
+ * override the search paths (for Linux/Wine, where Segoe UI/Yu Gothic may not exist). With no font
+ * anywhere, callers fall back to the debug font. Glyph textures are cached with a hard bound. */
+#define OVERLAY_FONT_PX 32
+#define OVERLAY_FONT_BOOST 1.45f /* match the debug font's full-cell glyph proportions (TTF at same em is smaller) */
+#define OVERLAY_GLYPH_CACHE 1024
+
+typedef struct OverlayFont {
+    stbtt_fontinfo info;
+    unsigned char *data; /* kept alive for the font's lifetime */
+    float scale;         /* mapping scale for OVERLAY_FONT_PX */
+    int ascent;          /* scaled px above baseline (unscaled metric * scale) */
+    int ascent8;          /* ascent at the 8px pixel size (pixel-mode glyphs) */
+} OverlayFont;
+
+typedef struct OverlayGlyph {
+    Uint32 cp;
+    int font; /* 0 primary, 1 CJK */
+    unsigned char *bitmap; /* RAM alpha bitmap, drawn as fill rects (no SDL textures mid-frame) */
+    int w, h, x0, y0;
+    float adv; /* at OVERLAY_FONT_PX (TTF mode) */
+    int pixel; /* 1: rasterized at 16px in the debug font's pixel style, fixed 8px advance */
+    int pixel8; /* 1: native 8px pixel-font glyph (Press Start 2P), drawn 1:1 unscaled */
+} OverlayGlyph;
+
+static OverlayFont sOverlayFonts[2];
+static OverlayFont sPixelCyr, sPixelCjk; /* bundled pixel fonts from src/fonts (Press Start 2P, DotGothic16; OFL) */
+static int sOverlayFontsTried, sOverlayFontsLoaded;
+static OverlayGlyph sOverlayGlyphs[OVERLAY_GLYPH_CACHE];
+static int sOverlayGlyphCount;
+
+static const char *const sOverlayFontPrimary[][2] = {
+    {NULL, "C:/Windows/Fonts/consola.ttf"}, /* monospace first: matches the debug font's layout widths */
+    {NULL, "C:/Windows/Fonts/cour.ttf"},
+    {NULL, "C:/Windows/Fonts/segoeui.ttf"},
+    {NULL, "C:/Windows/Fonts/arial.ttf"},
+    {NULL, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"},
+    {NULL, "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"},
+    {NULL, "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"},
+    {NULL, NULL},
+};
+static const char *const sOverlayFontCjk[][2] = {
+    {NULL, "C:/Windows/Fonts/YuGothM.ttc"},
+    {NULL, "C:/Windows/Fonts/msgothic.ttc"},
+    {NULL, "C:/Windows/Fonts/meiryo.ttc"},
+    {NULL, "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"},
+    {NULL, "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"},
+    {NULL, NULL},
+};
+
+static int OverlayFontLoad(OverlayFont *font, const char *path)
+{
+    FILE *f;
+    long size;
+    int offset;
+
+    if (path == NULL) {
+        return 0;
+    }
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size <= 0) {
+        fclose(f);
+        return 0;
+    }
+    font->data = (unsigned char *)malloc((size_t)size);
+    if (font->data == NULL || fread(font->data, 1, (size_t)size, f) != (size_t)size) {
+        free(font->data);
+        font->data = NULL;
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    offset = stbtt_GetFontOffsetForIndex(font->data, 0);
+    if (!stbtt_InitFont(&font->info, font->data, offset)) {
+        free(font->data);
+        font->data = NULL;
+        return 0;
+    }
+    font->scale = stbtt_ScaleForMappingEmToPixels(&font->info, OVERLAY_FONT_PX);
+    {
+        int ascent, descent, lineGap;
+        float scale8;
+        stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &lineGap);
+        font->ascent = (int)((float)ascent * font->scale);
+        scale8 = stbtt_ScaleForMappingEmToPixels(&font->info, 8);
+        font->ascent8 = (int)((float)ascent * scale8);
+    }
+    return 1;
+}
+
+static int OverlayFontHas(OverlayFont *font, Uint32 cp)
+{
+    return font->data != NULL && stbtt_FindGlyphIndex(&font->info, (int)cp) != 0;
+}
+
+/* Load a bundled pixel font: env override, then src/fonts beside the exe
+ * (exe in build/: ../src/fonts; exe at the root: src/fonts). Returns 1 if loaded. */
+static int OverlayLoadPixelFont(OverlayFont *font, const char *envName, const char *fileName)
+{
+    const char *env = SDL_getenv(envName);
+    const char *base;
+    char path[1024];
+
+    if (env != NULL && env[0] != 0 && OverlayFontLoad(font, env)) {
+        return 1;
+    }
+    base = SDL_GetBasePath();
+    if (base == NULL) {
+        return 0;
+    }
+    if (snprintf(path, sizeof(path), "%ssrc/fonts/%s", base, fileName) > 0 &&
+        OverlayFontLoad(font, path)) {
+        return 1;
+    }
+    if (snprintf(path, sizeof(path), "%s../src/fonts/%s", base, fileName) > 0) {
+        return OverlayFontLoad(font, path);
+    }
+    return 0;
+}
+
+static void OverlayFontsEnsure(void)
+{
+    const char *env;
+    int i;
+    OverlayFont *primary, *cjk;
+
+    if (sOverlayFontsTried) {
+        return;
+    }
+    sOverlayFontsTried = 1;
+    primary = &sOverlayFonts[0];
+    cjk = &sOverlayFonts[1];
+    env = SDL_getenv("DOJO_FONT");
+    if (env != NULL && OverlayFontLoad(primary, env)) {
+        sOverlayFontsLoaded++;
+    } else {
+        OverlayFont held;
+        int haveHeld = 0;
+        memset(&held, 0, sizeof(held));
+        for (i = 0; sOverlayFontPrimary[i][1] != NULL; i++) {
+            OverlayFont cand;
+            memset(&cand, 0, sizeof(cand));
+            if (!OverlayFontLoad(&cand, sOverlayFontPrimary[i][1])) {
+                continue;
+            }
+            /* Ukrainian-complete Cyrillic wins over a merely loadable font. */
+            if (OverlayFontHas(&cand, 0x0401) && OverlayFontHas(&cand, 0x0406) &&
+                OverlayFontHas(&cand, 0x0456) && OverlayFontHas(&cand, 0x0492)) {
+                if (haveHeld) {
+                    free(held.data);
+                }
+                *primary = cand;
+                haveHeld = 0;
+                break;
+            }
+            if (!haveHeld) {
+                held = cand;
+                haveHeld = 1;
+            } else {
+                free(cand.data);
+                cand.data = NULL;
+            }
+        }
+        if (primary->data == NULL && haveHeld) {
+            *primary = held;
+        }
+        if (primary->data != NULL) {
+            sOverlayFontsLoaded++;
+        }
+    }
+    env = SDL_getenv("DOJO_FONT_CJK");
+    if (env != NULL && OverlayFontLoad(cjk, env)) {
+        sOverlayFontsLoaded++;
+    } else {
+        for (i = 0; sOverlayFontCjk[i][1] != NULL; i++) {
+            if (OverlayFontLoad(cjk, sOverlayFontCjk[i][1])) {
+                sOverlayFontsLoaded++;
+                break;
+            }
+        }
+    }
+    if (OverlayLoadPixelFont(&sPixelCyr, "DOJO_FONT_PIXEL_CYR", "PressStart2P-Regular.ttf")) {
+        sOverlayFontsLoaded++;
+    }
+    if (OverlayLoadPixelFont(&sPixelCjk, "DOJO_FONT_PIXEL_CJK", "DotGothic16-Regular.ttf")) {
+        sOverlayFontsLoaded++;
+    }
+}
+
+static int OverlayTextIsAscii(const char *text)
+{
+    while (*text != 0) {
+        if ((unsigned char)*text >= 128) {
+            return 0;
+        }
+        text++;
+    }
+    return 1;
+}
+
+static int OverlayDecodeUtf8(const char *text, Uint32 *out, int max)
+{
+    int n = 0;
+    const unsigned char *p = (const unsigned char *)text;
+
+    while (*p != 0 && n < max) {
+        Uint32 cp;
+        int extra, i;
+        if (*p < 0x80) {
+            cp = *p++;
+        } else if ((*p & 0xe0) == 0xc0 && (p[1] & 0xc0) == 0x80) {
+            cp = ((*p & 0x1f) << 6) | (p[1] & 0x3f);
+            p += 2;
+        } else if ((*p & 0xf0) == 0xe0 && (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80) {
+            cp = ((*p & 0x0f) << 12) | ((p[1] & 0x3f) << 6) | (p[2] & 0x3f);
+            p += 3;
+        } else if ((*p & 0xf8) == 0xf0 && (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80 &&
+                   (p[3] & 0xc0) == 0x80) {
+            cp = ((*p & 0x07) << 18) | ((p[1] & 0x3f) << 12) | ((p[2] & 0x3f) << 6) | (p[3] & 0x3f);
+            p += 4;
+        } else {
+            p++; /* invalid byte: skip it rather than drawing a box for it */
+            continue;
+        }
+        (void)extra;
+        (void)i;
+        out[n++] = cp;
+    }
+    return n;
+}
+
+static OverlayGlyph *OverlayGetGlyph(Uint32 cp)
+{
+    int slot, i;
+    OverlayFont *font;
+    OverlayGlyph *g;
+    int glyphIndex, adv, lsb, w, h, stride;
+    unsigned char *bitmap;
+    int x0, y0, x1, y1;
+
+    /* Bundled pixel fonts first (Press Start 2P for Cyrillic, DotGothic16 for
+     * CJK): designed for pixel grids, so their 16px rasters keep counters
+     * that smooth fonts lose. Per-glyph fallback to the smooth path below. */
+    OverlayFontsEnsure();
+    {
+        OverlayFont *pixFont = NULL;
+        int pixSlot = 0;
+        if (cp >= 0x0400 && cp <= 0x04ff && OverlayFontHas(&sPixelCyr, cp)) {
+            pixFont = &sPixelCyr;
+            pixSlot = 0;
+        } else if (((cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff) ||
+                    (cp >= 0xff66 && cp <= 0xff9d) || (cp >= 0x4e00 && cp <= 0x9fff) ||
+                    (cp >= 0x3400 && cp <= 0x4dbf)) && OverlayFontHas(&sPixelCjk, cp)) {
+            pixFont = &sPixelCjk;
+            pixSlot = 1;
+        }
+        if (pixFont != NULL) {
+            /* Press Start 2P is designed on an 8px grid: rasterize at 8px and
+             * blit 1:1 (no scaling). DotGothic16 is a 16px design: keep 16px. */
+            int isCyr = pixFont == &sPixelCyr;
+            float pscale = stbtt_ScaleForMappingEmToPixels(&pixFont->info, isCyr ? 8 : 16);
+            int plimit = isCyr ? 12 : 24;
+            int px0, py0, px1, py1;
+            for (i = 0; i < sOverlayGlyphCount; i++) {
+                if (sOverlayGlyphs[i].cp == cp && sOverlayGlyphs[i].font == pixSlot &&
+                    (sOverlayGlyphs[i].pixel || sOverlayGlyphs[i].pixel8)) {
+                    return &sOverlayGlyphs[i];
+                }
+            }
+            stbtt_GetCodepointBitmapBox(&pixFont->info, (int)cp, pscale, pscale, &px0, &py0, &px1, &py1);
+            if (px1 - px0 > 0 && py1 - py0 > 0 && px1 - px0 <= plimit && py1 - py0 <= plimit) {
+                unsigned char *pb = (unsigned char *)malloc((size_t)((px1 - px0) * (py1 - py0) + 256));
+                if (pb != NULL) {
+                    if (sOverlayGlyphCount >= OVERLAY_GLYPH_CACHE) {
+                        for (i = 0; i < sOverlayGlyphCount; i++) {
+                            free(sOverlayGlyphs[i].bitmap);
+                            sOverlayGlyphs[i].bitmap = NULL;
+                        }
+                        sOverlayGlyphCount = 0;
+                    }
+                    memset(pb, 0, (size_t)((px1 - px0) * (py1 - py0) + 256));
+                    stbtt_MakeCodepointBitmap(&pixFont->info, pb, px1 - px0, py1 - py0, px1 - px0,
+                                              pscale, pscale, (int)cp);
+                    g = &sOverlayGlyphs[sOverlayGlyphCount];
+                    memset(g, 0, sizeof(*g));
+                    g->cp = cp;
+                    g->font = pixSlot;
+                    g->pixel = !isCyr;
+                    g->pixel8 = isCyr;
+                    g->bitmap = pb;
+                    g->w = px1 - px0;
+                    g->h = py1 - py0;
+                    g->x0 = px0;
+                    g->y0 = py0;
+                    /* Advance past the ink's right edge (min one debug cell):
+                     * pixel-font glyphs are wider than the fixed 8px step. */
+                    g->adv = isCyr ? ((float)px1 > 8.0f ? (float)px1 : 8.0f)
+                                   : ((float)px1 > 12.58f ? (float)px1 : 12.58f);
+                    sOverlayGlyphCount++;
+                    return g;
+                }
+            }
+        }
+    }
+    slot = -1;
+    if (cp >= 128) {
+        if (OverlayFontHas(&sOverlayFonts[0], cp)) {
+            slot = 0;
+        } else if (OverlayFontHas(&sOverlayFonts[1], cp)) {
+            slot = 1;
+        }
+    } else if (sOverlayFonts[0].data != NULL) {
+        slot = 0;
+    }
+    if (slot < 0) {
+        return NULL;
+    }
+    for (i = 0; i < sOverlayGlyphCount; i++) {
+        if (sOverlayGlyphs[i].cp == cp && sOverlayGlyphs[i].font == slot) {
+            return &sOverlayGlyphs[i];
+        }
+    }
+    if (sOverlayGlyphCount >= OVERLAY_GLYPH_CACHE) { /* bound memory: drop the whole cache */
+        for (i = 0; i < sOverlayGlyphCount; i++) {
+            free(sOverlayGlyphs[i].bitmap);
+            sOverlayGlyphs[i].bitmap = NULL;
+        }
+        sOverlayGlyphCount = 0;
+    }
+    font = &sOverlayFonts[slot];
+    glyphIndex = stbtt_FindGlyphIndex(&font->info, (int)cp);
+    if (glyphIndex == 0) {
+        return NULL;
+    }
+    g = &sOverlayGlyphs[sOverlayGlyphCount];
+    memset(g, 0, sizeof(*g));
+    g->cp = cp;
+    g->font = slot;
+    stbtt_GetGlyphHMetrics(&font->info, glyphIndex, &adv, &lsb);
+    g->adv = (float)adv * font->scale; /* metrics are unscaled font units */
+    if (cp == ' ') {
+        sOverlayGlyphCount++;
+        return g;
+    }
+    /* Cyrillic and kana are rasterized at 16px and drawn scaled so their cap
+     * height matches the debug font's 7px-in-8px cell (fixed 8px advance).
+     * Rasterizing directly at 8px collapses thin stems and counters
+     * (и/н/п, ю); downsampling to 8px shrinks caps to ~5px. Kanji and
+     * everything else keep the smooth 32px path (illegible at this size). */
+    if ((cp >= 0x0400 && cp <= 0x04ff) || (cp >= 0x3040 && cp <= 0x30ff) ||
+        (cp >= 0x31f0 && cp <= 0x31ff) || (cp >= 0xff66 && cp <= 0xff9d)) {
+        float scale16 = stbtt_ScaleForMappingEmToPixels(&font->info, 16);
+        int px0, py0, px1, py1;
+        stbtt_GetCodepointBitmapBox(&font->info, (int)cp, scale16, scale16, &px0, &py0, &px1, &py1);
+        if (px1 - px0 > 0 && py1 - py0 > 0 && px1 - px0 <= 24 && py1 - py0 <= 24) {
+            unsigned char *pb = (unsigned char *)malloc((size_t)((px1 - px0) * (py1 - py0) + 256));
+            if (pb != NULL) {
+                memset(pb, 0, (size_t)((px1 - px0) * (py1 - py0) + 256));
+                stbtt_MakeCodepointBitmap(&font->info, pb, px1 - px0, py1 - py0, px1 - px0,
+                                          scale16, scale16, (int)cp);
+                g->pixel = 1;
+                g->bitmap = pb;
+                g->w = px1 - px0;
+                g->h = py1 - py0;
+                g->x0 = px0;
+                g->y0 = py0;
+                g->adv = (float)px1 > 12.58f ? (float)px1 : 12.58f;
+                sOverlayGlyphCount++;
+                return g;
+            }
+        }
+    }
+    stbtt_GetCodepointBitmapBox(&font->info, (int)cp, font->scale, font->scale, &x0, &y0, &x1, &y1);
+    w = x1 - x0;
+    h = y1 - y0;
+    g->w = w;
+    g->h = h;
+    g->x0 = x0;
+    g->y0 = y0;
+    /* Some CJK glyphs' ink extends past their advance (negative bearings):
+     * advance to the ink's right edge so the next glyph/suffix cannot collide. */
+    if ((float)(x0 + w) > g->adv) {
+        g->adv = (float)(x0 + w);
+    }
+    if (w <= 0 || h <= 0 || w > 512 || h > 512) {
+        sOverlayGlyphCount++;
+        return g;
+    }
+    /* Pad the allocation: the rasterizer writes the tight box, and the pad
+     * keeps any box/stride rounding inside our own allocation. */
+    bitmap = (unsigned char *)malloc((size_t)(w * h + 256));
+    if (bitmap == NULL) {
+        return NULL;
+    }
+    memset(bitmap, 0, (size_t)(w * h + 256));
+    stride = w;
+    stbtt_MakeCodepointBitmap(&font->info, bitmap, w, h, stride, font->scale, font->scale, (int)cp);
+    g->bitmap = bitmap;
+    sOverlayGlyphCount++;
+    return g;
+}
+
+static float OverlayGlyphAdvance8(Uint32 cp)
+{
+    OverlayGlyph *g = OverlayGetGlyph(cp);
+    if (g == NULL) {
+        return 8.0f;
+    }
+    if (g->pixel8) {
+        return g->adv; /* already in 8px-cell units */
+    }
+    return g->pixel ? g->adv * 0.636f : g->adv * (8.0f / (float)OVERLAY_FONT_PX) * OVERLAY_FONT_BOOST;
+}
+
+static int OverlayDrawCodepoints(float x, float y, float scale, const Uint32 *cps, int n,
+                                 Uint8 r, Uint8 g, Uint8 b, Uint8 a)
+{
+    float cx, f;
+    int i, drawn;
+
+    OverlayFontsEnsure();
+    if (sOverlayFontsLoaded == 0) {
+        return 0;
+    }
+    f = scale * (8.0f / (float)OVERLAY_FONT_PX) * OVERLAY_FONT_BOOST;
+    cx = x;
+    drawn = 0;
+    for (i = 0; i < n;) {
+        OverlayGlyph *gl;
+        /* ASCII runs stay on the original debug font (vanilla look); only
+         * non-ASCII codepoints go through the glyph path. */
+        if (cps[i] < 128) {
+            char buf[128];
+            int j = i, k = 0;
+            while (j < n && cps[j] < 128 && k < 127) {
+                buf[k++] = (char)cps[j++];
+            }
+            buf[k] = 0;
+            SDL_SetRenderScale(sDraw, scale, scale);
+            SDL_SetRenderDrawColor(sDraw, r, g, b, a);
+            SDL_RenderDebugText(sDraw, cx / scale, y / scale, buf);
+            SDL_SetRenderScale(sDraw, 1, 1);
+            cx += (float)(j - i) * 8.0f * scale;
+            drawn++;
+            i = j;
+            continue;
+        }
+        gl = OverlayGetGlyph(cps[i]);
+        if (gl == NULL) {
+            i++;
+            continue;
+        }
+        if (gl->bitmap != NULL) {
+            int row, gx;
+            float pf = gl->pixel8 ? scale : (gl->pixel ? scale * 0.636f : f);
+            /* 16px pixel glyphs: baseline 13px below the cell top in bitmap
+             * units (box y0 is negative above the baseline), drawn at 0.636x
+             * so cap height lands at the debug font's 7px. Native 8px glyphs
+             * blit 1:1 with baseline 7px below the cell top. No y-squash:
+             * fractional row heights caused banding/clipping. */
+            int baseY = gl->pixel8 ? 7 : (gl->pixel ? 13 : sOverlayFonts[gl->font].ascent);
+            int thresh = 64;
+            SDL_SetRenderDrawColor(sDraw, r, g, b, a);
+            for (row = 0; row < gl->h; row++) {
+                gx = 0;
+                while (gx < gl->w) {
+                    SDL_FRect dst;
+                    int runStart, peak;
+                    if (gl->bitmap[row * gl->w + gx] <= thresh) {
+                        gx++;
+                        continue;
+                    }
+                    runStart = gx;
+                    peak = 0;
+                    while (gx < gl->w && gl->bitmap[row * gl->w + gx] > thresh) {
+                        if (gl->bitmap[row * gl->w + gx] > peak) {
+                            peak = gl->bitmap[row * gl->w + gx];
+                        }
+                        gx++;
+                    }
+                    /* Per-run alpha from the run's peak coverage keeps edges soft
+                     * without a texture upload per glyph. */
+                    SDL_SetRenderDrawColor(sDraw, r, g, b, (Uint8)(((int)a * peak) / 255));
+                    dst.x = cx + (float)(gl->x0 + runStart) * pf;
+                    dst.y = y + (float)(baseY + gl->y0 + row) * pf;
+                    dst.w = (float)(gx - runStart) * pf;
+                    /* Pixel glyphs (16px rasters at 0.636x): exact fractional
+                     * row height so rows abut without overlapping — a min-1px
+                     * clamp made consecutive rows double-blend (ghosting). */
+                    dst.h = gl->pixel ? pf : (pf > 1.0f ? pf : 1.0f);
+                    SDL_RenderFillRect(sDraw, &dst);
+                }
+            }
+            drawn++;
+        }
+        cx += gl->pixel8 ? gl->adv * scale : (gl->pixel ? gl->adv * scale * 0.636f : gl->adv * f);
+        i++;
+    }
+    return drawn;
+}
+
 static void Text(float x, float y, float scale, const char *text, Uint8 r, Uint8 g, Uint8 b)
 {
-    SDL_SetRenderScale(sDraw, scale, scale);
-    SDL_SetRenderDrawColor(sDraw, r, g, b, 255);
-    SDL_RenderDebugText(sDraw, x / scale, y / scale, text);
-    SDL_SetRenderScale(sDraw, 1, 1);
+    Uint32 cps[256];
+    int n;
+
+    /* Pure-ASCII text stays on the original debug font (the vanilla look);
+     * only strings containing non-ASCII go through the TTF path. */
+    if (OverlayTextIsAscii(text)) {
+        SDL_SetRenderScale(sDraw, scale, scale);
+        SDL_SetRenderDrawColor(sDraw, r, g, b, 255);
+        SDL_RenderDebugText(sDraw, x / scale, y / scale, text);
+        SDL_SetRenderScale(sDraw, 1, 1);
+        return;
+    }
+    n = OverlayDecodeUtf8(text, cps, 256);
+    if (OverlayDrawCodepoints(x, y, scale, cps, n, r, g, b, 255) == 0) {
+        SDL_SetRenderScale(sDraw, scale, scale);
+        SDL_SetRenderDrawColor(sDraw, r, g, b, 255);
+        SDL_RenderDebugText(sDraw, x / scale, y / scale, text);
+        SDL_SetRenderScale(sDraw, 1, 1);
+    }
+}
+
+/* Text at an alpha (the toast's fade): the draw is blended, as everywhere in the overlay. */
+static void TextA(float x, float y, float scale, const char *text, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
+{
+    Uint32 cps[256];
+    int n;
+
+    if (OverlayTextIsAscii(text)) {
+        SDL_SetRenderScale(sDraw, scale, scale);
+        SDL_SetRenderDrawColor(sDraw, r, g, b, a);
+        SDL_RenderDebugText(sDraw, x / scale, y / scale, text);
+        SDL_SetRenderScale(sDraw, 1, 1);
+        return;
+    }
+    n = OverlayDecodeUtf8(text, cps, 256);
+    if (OverlayDrawCodepoints(x, y, scale, cps, n, r, g, b, a) == 0) {
+        SDL_SetRenderScale(sDraw, scale, scale);
+        SDL_SetRenderDrawColor(sDraw, r, g, b, a);
+        SDL_RenderDebugText(sDraw, x / scale, y / scale, text);
+        SDL_SetRenderScale(sDraw, 1, 1);
+    }
 }
 
 /* Text wrapped to `width` pixels; returns the lines used. */
 static int Wrapped(float x, float y, float width, const char *text, Uint8 r, Uint8 g, Uint8 b)
 {
-    int perLine = (int)(width / 8), lines = 0;
+    int perLine, lines = 0;
+
+    if (!OverlayTextIsAscii(text)) {
+        Uint32 cps[512];
+        int n, start = 0;
+
+        OverlayFontsEnsure();
+        if (sOverlayFontsLoaded > 0) {
+            n = OverlayDecodeUtf8(text, cps, 512);
+            while (start < n && lines < 64) {
+                float w8 = 0;
+                int end = start, lastSpace = -1;
+                while (end < n) {
+                    float a8 = OverlayGlyphAdvance8(cps[end]);
+                    if (w8 + a8 > width && end > start) {
+                        break;
+                    }
+                    if (cps[end] == ' ') {
+                        lastSpace = end;
+                    }
+                    w8 += a8;
+                    end++;
+                }
+                if (end < n && lastSpace > start) {
+                    end = lastSpace;
+                }
+                OverlayDrawCodepoints(x, y + (float)lines * 12, 1, cps + start, end - start, r, g, b, 255);
+                lines++;
+                start = end;
+                while (start < n && cps[start] == ' ') {
+                    start++;
+                }
+            }
+            return lines;
+        }
+        /* No font: fall through to the byte-wise debug-text path below. */
+    }
+    perLine = (int)(width / 8);
     while (*text) {
         char line[96];
         int n = (int)strlen(text), cut = n;
@@ -1030,11 +1933,113 @@ static int Wrapped(float x, float y, float width, const char *text, Uint8 r, Uin
     return lines;
 }
 
+/* Measured display width of a string in 8px-cell units (the overlay's layout units). */
+static float OverlayTextWidth8(const char *text)
+{
+    Uint32 cps[256];
+    int n, i;
+    float w = 0;
+
+    n = OverlayDecodeUtf8(text, cps, 256);
+    for (i = 0; i < n; i++) {
+        w += OverlayGlyphAdvance8(cps[i]);
+    }
+    return w;
+}
+
+/* Truncate `text` in place (by codepoint, never mid-character) to fit maxW 8px-cell
+ * units, ending with "..." when anything was cut. Buffer must hold the result. */
+static void OverlayTruncate(char *text, size_t size, float maxW)
+{
+    Uint32 cps[256];
+    int n, i, keep = 0;
+    float w = 0, dots;
+    char *p;
+    size_t cap;
+
+    if (text == NULL || size == 0 || OverlayTextWidth8(text) <= maxW) {
+        return;
+    }
+    dots = 3.0f * OverlayGlyphAdvance8('.');
+    n = OverlayDecodeUtf8(text, cps, 256);
+    for (i = 0; i < n; i++) {
+        float a = OverlayGlyphAdvance8(cps[i]);
+        if (w + a + dots > maxW) {
+            break;
+        }
+        w += a;
+        keep = i + 1;
+    }
+    if (keep == 0) {
+        return;
+    }
+    p = text;
+    cap = size - 1;
+    for (i = 0; i < keep; i++) {
+        unsigned char enc[4];
+        int el, k;
+        Uint32 cp = cps[i];
+        if (cp < 0x80) {
+            enc[0] = (unsigned char)cp;
+            el = 1;
+        } else if (cp < 0x800) {
+            enc[0] = (unsigned char)(0xc0 | (cp >> 6));
+            enc[1] = (unsigned char)(0x80 | (cp & 0x3f));
+            el = 2;
+        } else if (cp < 0x10000) {
+            enc[0] = (unsigned char)(0xe0 | (cp >> 12));
+            enc[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3f));
+            enc[2] = (unsigned char)(0x80 | (cp & 0x3f));
+            el = 3;
+        } else {
+            enc[0] = (unsigned char)(0xf0 | (cp >> 18));
+            enc[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3f));
+            enc[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3f));
+            enc[3] = (unsigned char)(0x80 | (cp & 0x3f));
+            el = 4;
+        }
+        if ((size_t)(p - text) + (size_t)el > cap) {
+            break;
+        }
+        for (k = 0; k < el; k++) {
+            *p++ = (char)enc[k];
+        }
+    }
+    {
+        int d;
+        for (d = 0; d < 3 && (size_t)(p - text) < cap; d++) {
+            *p++ = '.';
+        }
+    }
+    *p = 0;
+}
+
 static const char *RowLabel(int row, char *buffer, size_t size)
 {
     switch (sPage) {
     case PAGE_MAIN: return sMainLabels[row];
     case PAGE_OPTIONS: return sOptionLabels[row];
+    case PAGE_JUKEBOX:
+        if (row < JB_TARGET_FIRST) {
+            return sJukeboxLabels[row];
+        }
+        if (row == JB_TARGET_FIRST + JukeboxTargetCount()) {
+            return "Back";
+        }
+        return JukeboxTargetName(JukeboxTargetAt(row - JB_TARGET_FIRST));
+    case PAGE_JUKEBOX_TRACKS: {
+        int orderRow = 1 + sJukeboxTrackRows;
+        if (row == 0) {
+            return "Playlist";
+        }
+        if (row <= sJukeboxTrackRows) {
+            const char *id = JukeboxLibraryTrack(sJukeboxFilter, row - 1);
+            const char *disp = strncmp(id, "tracks/", 7) == 0 ? id + 7 : id;
+            snprintf(buffer, size, "[%c] %s", JukeboxTrackAssigned(sJukeboxTarget, id) ? 'x' : ' ', disp);
+            return buffer;
+        }
+        return sJukeboxTracksFixed[row - orderRow];
+    }
     case PAGE_CONTROLS:
         return row < CTL_BIND ? sControlLabels[row] : row < CTL_BACK ? INPUT_BUTTONS[row - CTL_BIND].name : "Back";
     case PAGE_ONLINE: return sOnlineLabels[row];
@@ -1163,7 +2168,7 @@ static float RowHeight(int row)
 
 static void DrawMenu(void)
 {
-    const int wide = sPage == PAGE_CONTROLS;
+    const int wide = sPage != PAGE_MAIN; /* near-full-screen panel everywhere except the main F1 page */
     const float panelW = wide ? 620 : 470, panelH = wide ? 350 : 320;
     const float left = (OVERLAY_WIDTH - panelW) / 2, top = (OVERLAY_HEIGHT - panelH) / 2;
     float y, bottom = top + panelH - 30;
@@ -1173,7 +2178,8 @@ static void DrawMenu(void)
     Fill(left, top, panelW, panelH, 16, 12, 10, 235);
     Fill(left, top, panelW, 2, 190, 40, 30, 255);
     Fill(left, top + panelH - 2, panelW, 2, 190, 40, 30, 255);
-    Text(left + 20, top + 14, 2, sTitles[sPage], 235, 220, 190);
+    Text(left + 20, top + 14, 2, sPage == PAGE_JUKEBOX_TRACKS ? sJukeboxTracksTitle : sTitles[sPage],
+         235, 220, 190);
     y = top + 44;
     if (sPage == PAGE_ONLINE || sPage == PAGE_WAIT || sPage == PAGE_PRIVATE || sPage == PAGE_CODE) {
         char status[200];
@@ -1211,13 +2217,15 @@ static void DrawMenu(void)
         }
     }
     for (row = sScroll; row < sRowCounts[sPage] && y + RowHeight(row) <= bottom; row++) {
-        char value[96], label[64];
+        char value[192], label[192];
         int selected = row == sRow;
         int locked = sPage == PAGE_OPTIONS &&
                      ((row == OPT_FPS && sContext.online) ||
                       ((row == OPT_SCALE || row == OPT_ASPECT || row == OPT_DOWNSAMPLE || row == OPT_CRT || row == OPT_CURVATURE) &&
-                       !sContext.vulkan));
+                       !sContext.hardware));
         int binding = sPage == PAGE_CONTROLS && row >= CTL_BIND && row < CTL_BACK;
+        const char *labelText;
+        int hasValue = 0;
         if (sPage == PAGE_CONTROLS && row == CTL_BIND) {
             DrawTableHeader(left, y);
             y += TABLE_HEADER_H;
@@ -1225,22 +2233,38 @@ static void DrawMenu(void)
         if (selected) {
             Fill(left + 10, y - 5, binding ? CELL_X0 - 14 : panelW - 20, 18, 120, 30, 22, 255);
         }
-        Text(left + 22, y, 1, RowLabel(row, label, sizeof(label)), selected ? 255 : 210, selected ? 245 : 200,
-             selected ? 230 : 185);
-        if (binding) {
-            DrawBindingRow(left, y, row, selected);
-        } else if (sPage == PAGE_OPTIONS || sPage == PAGE_CONTROLS) {
+        /* Value first, so the label can be truncated to its column instead of
+         * running into (or being cut off inside) the value text. */
+        value[0] = 0;
+        if (!binding && (sPage == PAGE_OPTIONS || sPage == PAGE_CONTROLS || sPage == PAGE_JUKEBOX ||
+                         sPage == PAGE_JUKEBOX_TRACKS)) {
             if (sPage == PAGE_OPTIONS) {
                 OptionValue(row, value, sizeof(value));
+            } else if (sPage == PAGE_JUKEBOX) {
+                JukeboxValue(row, value, sizeof(value));
+            } else if (sPage == PAGE_JUKEBOX_TRACKS) {
+                JukeboxTracksValue(row, value, sizeof(value));
             } else {
                 ControlValue(row, value, sizeof(value));
             }
-            if (value[0]) {
-                char shown[110];
-                snprintf(shown, sizeof(shown), selected && !locked ? "< %s >" : "  %s", value);
-                Text(left + (wide ? 190 : 160), y, 1, shown, locked ? 130 : 240, locked ? 125 : 210,
-                     locked ? 120 : 150);
-            }
+            hasValue = value[0] != 0;
+        }
+        labelText = RowLabel(row, label, sizeof(label));
+        if (labelText != label) {
+            snprintf(label, sizeof(label), "%s", labelText);
+        }
+        OverlayTruncate(label, sizeof(label),
+                        hasValue ? (float)((wide ? 300 : 160) - 30) : panelW - 44);
+        Text(left + 22, y, 1, label, selected ? 255 : 210, selected ? 245 : 200,
+             selected ? 230 : 185);
+        if (binding) {
+            DrawBindingRow(left, y, row, selected);
+        } else if (hasValue) {
+            char shown[224];
+            snprintf(shown, sizeof(shown), selected && !locked ? "< %s >" : "  %s", value);
+            OverlayTruncate(shown, sizeof(shown), panelW - (float)(wide ? 300 : 160) - 32);
+            Text(left + (wide ? 300 : 160), y, 1, shown, locked ? 130 : 240, locked ? 125 : 210,
+                 locked ? 120 : 150);
         }
         y += ROW_H;
     }
@@ -1274,8 +2298,22 @@ static void DrawHud(void)
         y += 20;
     }
     if (sToast[0]) {
-        Fill(4, y, 8 * (float)strlen(sToast) + 8, 16, 60, 10, 6, 200);
-        Text(8, y + 4, 1, sToast, 255, 230, 200);
+        /* Fade in over the first 300 ms, out over the last 600 ms (host time only). */
+        Uint64 now = SDL_GetTicksNS();
+        float age = (float)(now - sToastAt) / 1000000.0f;
+        float remain = sToastUntil > now ? (float)(sToastUntil - now) / 1000000.0f : 0.0f;
+        float fade = age / 300.0f;
+        if (fade > 1.0f) {
+            fade = 1.0f;
+        }
+        if (remain / 600.0f < fade) {
+            fade = remain / 600.0f;
+        }
+        if (fade < 0.0f) {
+            fade = 0.0f;
+        }
+        Fill(4, y, 8 * (float)strlen(sToast) + 8, 16, 60, 10, 6, (Uint8)(200.0f * fade));
+        TextA(8, y + 4, 1, sToast, 255, 230, 200, (Uint8)(255.0f * fade));
     }
 }
 
@@ -1369,6 +2407,8 @@ static void Update(void)
     if (sToast[0] && now > sToastUntil) {
         sToast[0] = 0;
         sDirty = 1;
+    } else if (sToast[0]) {
+        sDirty = 1; /* the fade animates per frame while the toast is up */
     }
     OnlineBanner(banner, sizeof(banner));
     if (strcmp(banner, sBanner) != 0) {
@@ -1413,7 +2453,31 @@ static void Update(void)
             sDirty = 1;
         }
     }
-    if (sOpen && sPage != PAGE_MAIN && sPage != PAGE_OPTIONS && sPage != PAGE_CONTROLS) {
+    if (sOpen && (sPage == PAGE_JUKEBOX || sPage == PAGE_JUKEBOX_TRACKS)) {
+        /* the now-playing line changes as tracks and contexts change; a completed rescan refreshes
+         * the cached counts (and, on the tracks page, the row list itself) with no further input */
+        static char lastJukebox[224];
+        static int lastScanGen = -1;
+        char now[224];
+        JukeboxStatus st;
+        int gen = JukeboxScanGeneration();
+        JukeboxGetStatus(&st);
+        snprintf(now, sizeof(now), "%s|%s|%d|%d|%d|%d|%d", st.context, st.track, st.playing, st.paused,
+                 gen, JukeboxLibraryCount(sJukeboxFilter), JukeboxLibraryCount(0));
+        if (strcmp(now, lastJukebox) != 0) {
+            snprintf(lastJukebox, sizeof(lastJukebox), "%s", now);
+            sDirty = 1;
+        }
+        if (sPage == PAGE_JUKEBOX_TRACKS && gen != lastScanGen) {
+            lastScanGen = gen;
+            JukeboxRefreshTracks();
+            sDirty = 1;
+        } else if (sPage == PAGE_JUKEBOX) {
+            lastScanGen = gen; /* keep in step so entering the tracks page does not false-trigger */
+        }
+    }
+    if (sOpen && sPage != PAGE_MAIN && sPage != PAGE_OPTIONS && sPage != PAGE_CONTROLS && sPage != PAGE_JUKEBOX &&
+        sPage != PAGE_JUKEBOX_TRACKS) {
         /* the status line changes as the server answers */
         static char lastStatus[200];
         char status[200];

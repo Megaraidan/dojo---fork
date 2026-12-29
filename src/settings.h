@@ -10,9 +10,9 @@
 
 typedef struct Settings {
     int fps;        /* the simulation's rate: 0 follows the display, else a multiple of 30 up to 480 */
-    int scale;      /* the Vulkan renderer's resolution, times the console's: 1 to 8 */
+    int scale;      /* the hardware renderers' resolution, times the console's: 1 to 8 */
     int aspect;     /* an index into SETTINGS_ASPECTS */
-    int software;   /* 1: the CPU renderer */
+    int renderer;   /* SETTINGS_RENDERER_AUTO, _VULKAN, _OPENGL or _SOFTWARE */
     int fullscreen;
     int vsync;
     int volume;     /* percent */
@@ -38,10 +38,15 @@ typedef struct Settings {
     int fixBugs;    /* the original game's bugs fixed */
     int extras;     /* what the disc holds that play never reached */
     int jpBlood;    /* the Japanese release's semi-transparent amber blood */
-    /* How the picture is shown (the Vulkan renderer's): see SETTINGS_DOWNSAMPLES and SETTINGS_CRTS. */
+    /* How the picture is shown (the hardware renderers'): see SETTINGS_DOWNSAMPLES and SETTINGS_CRTS. */
     int downsample; /* 0 as drawn, 1 smoothed to the window (supersampled), 2 the console's resolution */
     int crt;        /* 0 none, 1 scanlines, 2 aperture grille, 3 shadow mask */
     int crtCurvature; /* the CRT's glass curved */
+    int charSelectLayout; /* Character Select Layouts mod mode: 0, 1 or 2 (see below) */
+    /* The host jukebox (jukebox.c): custom MP3 playlists from music/ beside the executable. */
+    int jukeboxEnabled;
+    int jukeboxVolume; /* percent, layered under the master volume */
+    int jukeboxShuffle;
 } Settings;
 
 #define SETTINGS_ASPECT_COUNT 7
@@ -52,6 +57,17 @@ extern const char *const SETTINGS_ASPECTS[SETTINGS_ASPECT_COUNT]; /* "auto", "4:
 extern const char *const SETTINGS_DOWNSAMPLES[SETTINGS_DOWNSAMPLE_COUNT]; /* "off", "smooth", "native" */
 #define SETTINGS_CRT_COUNT 4
 extern const char *const SETTINGS_CRTS[SETTINGS_CRT_COUNT]; /* "off", "scanlines", "aperture", "mask" */
+#define SETTINGS_RENDERER_COUNT    4
+#define SETTINGS_RENDERER_AUTO     0 /* Vulkan, then OpenGL, then software (at start-up) */
+#define SETTINGS_RENDERER_VULKAN   1
+#define SETTINGS_RENDERER_OPENGL   2
+#define SETTINGS_RENDERER_SOFTWARE 3
+extern const char *const SETTINGS_RENDERERS[SETTINGS_RENDERER_COUNT]; /* "auto", "vulkan", "opengl", "software" */
+#define SETTINGS_CHAR_SELECT_LAYOUT_COUNT 2
+#define SETTINGS_CHAR_SELECT_LAYOUT_1 0 /* smaller boss icons (baseline) */
+#define SETTINGS_CHAR_SELECT_LAYOUT_2 1 /* shrunk icons for all + camera pullback */
+#define SETTINGS_CHAR_SELECT_LAYOUT_3 2 /* quick select */
+extern const char *const SETTINGS_CHAR_SELECT_LAYOUTS[SETTINGS_CHAR_SELECT_LAYOUT_COUNT]; /* "mode1", "mode2" */
 
 extern Settings g_settings;
 

@@ -81,6 +81,7 @@ static int Clamp5(int c)
     return c < 0 ? 0 : (c > 31 ? 31 : c);
 }
 
+
 /* Writes one pixel: r, g, b are 8-bit vertex colours (or 5-bit texel colours when `texel15`), blended. */
 static void PlotPixel(int x, int y, uint16_t color, int semi, int forceMaskBit)
 {
@@ -209,6 +210,7 @@ static GpuVertex HwVertex(float x, float y, int r, int g, int b, float u, float 
     out.v = v;
     return out;
 }
+
 
 static void HwTriangle(const Vertex *a, const Vertex *b, const Vertex *c, const PrimState *ps)
 {
@@ -406,16 +408,13 @@ static void ReadColor(Vertex *v, uint32_t word)
 
 static void ReadPosition(Vertex *v, uint32_t word)
 {
-    float px, py;
     v->x = SignExtend11(word) + sGpu.offX;
     v->y = SignExtend11(word >> 16) + sGpu.offY;
-    if (sRenderer && GtePreciseLookup(word, &px, &py)) {
-        v->fx = px + (float)sGpu.offX;
-        v->fy = py + (float)sGpu.offY;
-    } else {
-        v->fx = (float)v->x;
-        v->fy = (float)v->y;
-    }
+    /* The console rasterizes at whole pixels, the positions the GTE rounded to: sub-pixel positions
+     * (GtePreciseLookup) shift which texels a grazing-angle surface samples (the Underground Grotto
+     * platform's texture comes out wrong), so hardware primitives use the integer positions too. */
+    v->fx = (float)v->x;
+    v->fy = (float)v->y;
 }
 
 int GpuCommandLength(uint32_t word)
@@ -611,6 +610,7 @@ void GpuCommand(const uint32_t *w, int count)
     }
 }
 
+
 void GpuFillRect(int x, int y, int w, int h, uint32_t rgb)
 {
     g_gpuDrawCount++;
@@ -625,6 +625,9 @@ void GpuFillRect(int x, int y, int w, int h, uint32_t rgb)
         sRenderer->fill(x, y, w, h, rgb);
     }
 }
+
+
+
 
 void GpuWriteVram(int x, int y, int w, int h, const uint16_t *src)
 {

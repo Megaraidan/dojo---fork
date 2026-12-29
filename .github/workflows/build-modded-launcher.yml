@@ -1,0 +1,46 @@
+# Builds Dojo.exe (the launcher, with the Mods tab + pure-Python patch applier in launcher.pyw) on windows-latest.
+# No local Python / PyInstaller needed. Downloads nothing from your machine; never touches disc images or saves.
+name: Build modded launcher
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths-ignore:
+      - "**.cue"
+      - "**.bin"
+      - "saves/**"
+      - "build/dojo.ini"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          # Official CPython builds for Windows include tkinter.
+
+      - name: Install PyInstaller + Pillow
+        run: python -m pip install pyinstaller pillow
+
+      - name: Build launcher (Dojo.exe) with Mods feature
+        run: python tools/make_release.py --launcher-only dist/launcher
+
+      - name: Verify Dojo.exe
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'dist/launcher/Dojo.exe')) { throw 'Dojo.exe was not produced' }
+          (Get-Item 'dist/launcher/Dojo.exe').Length
+
+      - name: Upload Dojo.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dojo-modded
+          path: dist/launcher/Dojo.exe
+          if-no-files-found: error
