@@ -37,7 +37,7 @@ from dojo_paths import AppPaths
 from dojo_runtime import Activity, preflight
 import dojo_update
 
-DOJO_VERSION = "0.1.16"
+DOJO_VERSION = "0.1.17"
 
 WINDOWS = sys.platform == "win32"   # else Linux: run as `python3 launcher.pyw`, the toolchain fetched by it
 # Windows keeps everything in the folder of Dojo.exe (in a checkout, of this file); Linux keeps the player's files
@@ -54,7 +54,7 @@ DECOMP_DIR = str(PATHS.decomp)
 
 # The decompilation, with Dojo's changes, this version is built from: a branch of a fork of the decompilation,
 # fetched at this exact commit.
-DECOMP_COMMIT = "0c9ff9af0a745538f0c1c95166753906c89a005b"
+DECOMP_COMMIT = "e74f718d2d959eff146f34e21bed901f14f2939e"
 DECOMP_URL = "https://github.com/tisquantum/bushido/archive/%s.zip" % DECOMP_COMMIT
 DECOMP_STAMP = ".dojo-decomp"
 BUILD_DIR = str(PATHS.build)
