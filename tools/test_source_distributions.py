@@ -41,7 +41,8 @@ def main():
         source = next(unpacked.iterdir())
         assert not (source / 'Dojo.exe').exists()
         assert not (source / 'toolchain').exists()
-        assert not (source / 'recomplauncher.json').exists()
+        assert (source / 'recomplauncher.json').is_file()
+        assert os.access(source / 'Dojo.sh', os.X_OK)
         assert (source / 'launcher.pyw').stat().st_mode & 0o111
         for name, tree in [('checkout', Path(__file__).resolve().parent.parent), ('tarball', source)]:
             profile = root / name

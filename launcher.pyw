@@ -875,6 +875,14 @@ def prepare(path):
         print("The build tools (the toolchain folder) are missing. Download Dojo again, keeping the whole folder "
               "together.")
         return 1
+    try:
+        # What the game needs of a Linux system: said now, not after minutes of building. (It looks for the libraries
+        # of the display in use, so without one there is nothing to tell yet.)
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            preflight(PATHS)
+    except OSError as e:
+        print("This system can't run the game yet: %s" % e)
+        return 1
     write_config(built_version="", disc=os.path.abspath(path))   # until it has finished, it isn't built
     unmark_built()
     env = build_env()

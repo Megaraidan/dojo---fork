@@ -32,6 +32,7 @@
 #include "pc_substep.h"
 #include "pc_rules.h"
 #include "savestate.h"
+#include "sharedstate.h"
 #include "vk_renderer.h"
 #include "settings.h"
 #include "overlay.h"
@@ -1339,7 +1340,9 @@ int main(int argc, char **argv)
                 every = text ? strtoul(text, NULL, 10) : 0;
             }
             if (every && sField % every == 0) {
-                fprintf(stderr, "hash %lu %016llx\n", sField, (unsigned long long)SaveStateHash());
+                /* (the second hash: what a Windows and a Linux build agree on, sharedstate.h) */
+                fprintf(stderr, "hash %lu %016llx %016llx\n", sField, (unsigned long long)SaveStateHash(),
+                        (unsigned long long)SharedStateHash(NULL));
             }
             {
                 /* DOJO_DUMP_STATE=field[,field...]: writes the save state there to state_<field>.bin, with

@@ -121,8 +121,10 @@ set(PSX_C_FLAGS
     -Werror=implicit-function-declaration
     -Werror=incompatible-function-pointer-types)
 
-# Units whose data is simulation state put it in the sections a save state copies (src/sim_sections.h).
-set(SIM_SECTIONS -include ${CMAKE_CURRENT_SOURCE_DIR}/src/sim_sections.h)
+# Units whose data is simulation state put it in the sections a save state copies (src/sim_sections.h). A local the
+# original reads without having set it (Clang's -Wconditional-uninitialized lists some, UpdateFighterFrame's lastFrame
+# among them) is 0: each compiler made something else of it, and a Windows and a Linux player's games differed.
+set(SIM_SECTIONS -include ${CMAKE_CURRENT_SOURCE_DIR}/src/sim_sections.h -ftrivial-auto-var-init=zero)
 
 option(DOJO_TRACE "Keep a shadow call stack of the game's functions for crash reports" OFF)
 if(DOJO_TRACE)
@@ -229,6 +231,25 @@ endforeach()
 add_custom_target(shaders DEPENDS ${SHADER_HEADERS})
 
 file(GLOB PORT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+
+# Which game this is, for the players of a match to compare (src/sharedstate.c): the decompilation's source, whatever
+# line endings it was fetched with. A changed game never meets the original online.
+file(GLOB_RECURSE GAME_FILES CONFIGURE_DEPENDS RELATIVE ${REPO_ROOT}
+    ${REPO_ROOT}/src/*.c ${REPO_ROOT}/src/*.h ${REPO_ROOT}/src/*.s ${REPO_ROOT}/include/*.h ${REPO_ROOT}/include/*.inc)
+list(SORT GAME_FILES COMPARE STRING CASE SENSITIVE)
+set(game_hashes "")
+foreach(game_file ${GAME_FILES})
+    file(READ ${REPO_ROOT}/${game_file} text)
+    string(REPLACE "\r" "" text "${text}")
+    string(SHA256 text_hash "${text}")
+    string(APPEND game_hashes "${game_file} ${text_hash}\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${REPO_ROOT}/${game_file})
+endforeach()
+string(SHA256 game_identity "${game_hashes}")
+string(SUBSTRING ${game_identity} 0 16 game_identity)
+message(STATUS "Game source: ${game_identity}")
+set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/sharedstate.c APPEND PROPERTY COMPILE_DEFINITIONS
+    DOJO_GAME_IDENTITY=0x${game_identity}ull)
 
 add_executable(dojo ${PORT_SOURCES} ${GENERATED_DIR}/asm_rec.c ${GENERATED_DIR}/libgte_rec.c
     ${GENERATED_DIR}/press_rec.c)

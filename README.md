@@ -84,10 +84,22 @@ looks for `game_files/Bushido Blade (USA).bin` in the folder it is started from 
 
 ### Playing on Linux
 
-The game is the same program built for Linux: 32-bit, like the Windows one (the game is 32-bit code through
-and through), so it needs a 64-bit kernel with 32-bit support, glibc 2.38 or newer (the bundled SDL's
-minimum: Ubuntu 24.04, Debian 13, Fedora 39 and later), and the 32-bit graphics, sound and window libraries
-Steam needs too:
+1. Download `Dojo-<version>-linux-x86_64.AppImage` from the [Releases](https://github.com/tisquantum/dojo/releases)
+   page, allow it to run (its file properties, or `chmod +x`), and open it.
+2. Then as on Windows: choose your disc image, your settings, and **Play** (the first time builds the game).
+
+It brings the launcher's Python, the build tools and SDL. The game itself is 32-bit code through and through, like
+the Windows one, so it needs a 64-bit kernel with 32-bit support, a 32-bit glibc (2.31 or newer) and your graphics
+driver's 32-bit Vulkan: what Steam needs too. Your files are in `~/.config/dojo`, `~/.local/share/dojo` and
+`~/.cache/dojo` ([more](docs/linux-distribution.md)). RecompLauncher installs it too, and keeps everything in the
+game's own folder.
+
+Online, Windows and Linux players play each other. DualSense haptics are Windows only (Linux gets the controller's
+rumble).
+
+**The tarball**, `Dojo-<version>-linux.tar.gz`, is the source and the launcher for the system's own Python. Its build
+tools are downloaded, and the SDL among them needs glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39 and later)
+and these 32-bit libraries:
 
 - Debian / Ubuntu: `sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install
   libc6:i386 mesa-vulkan-drivers:i386 libvulkan1:i386 libx11-6:i386 libxext6:i386 libxcursor1:i386
@@ -111,10 +123,7 @@ Without the launcher: `python3 tools/fetch_toolchain.py`, then
 -DDOJO_DISC=<your disc .bin>`, `toolchain/cmake/bin/cmake --build build`, and `build/dojo "<your disc .bin>"`
 (it finds `libSDL3.so.0` beside it).
 
-Online, Linux players play Linux players: the two builds are different programs, so their simulations can't
-be compared, and quick play pairs each only with its own. Updates don't install themselves on Linux: download
-the new tarball and keep `saves/` and `build/dojo.ini`. DualSense haptics are Windows only (Linux gets the
-controller's rumble).
+The tarball doesn't update itself: download the new one and keep `saves/` and `build/dojo.ini`.
 
 ### Controls
 
@@ -359,8 +368,10 @@ memory, signals for the register faults and crash reports, BSD sockets (`src/net
 switch without Windows' exception-chain bookkeeping (`src/context.c`). The program is linked at 0x400000 too,
 not position-independent; COFF's ordered `$` sections, which gather the simulation's variables for save
 states, are gathered by a few lines of linker script on ELF (`linux.ld`). Its states differ from the Windows
-build's (other code, other addresses), so online the disc identity a player is matched by carries the system
-too, and each plays its own.
+build's only where they hold addresses and in the padding between variables, so what the players of a match
+compare is the fight itself, variable by variable (`src/sharedstate.c`), with the game's source each was built
+from: Windows and Linux play each other, a changed game plays only its own. `tools/statediff.py` compares a
+Windows and a Linux state by name, and `tools/test_crossplay.py` plays matches between the two.
 
 **Display.** The Vulkan renderer draws the picture at `scale` times the console's resolution; the display
 modes take it from there (`shaders/present.frag`): filtered as it is, averaged down to the window
@@ -459,13 +470,3 @@ launcher is signed: the game itself (`dojo.exe`) is built on your own machine fr
 Dojo's own code is released under the [MIT License](LICENSE). It covers this repository only: not the game,
 which you need your own copy of, nor the decompilation it is built from. The tools bundled in the release keep
 their own licences (`THIRD_PARTY.md` in the release).
-
-## Native Linux AppImage packaging
-
-The Linux AppImage implementation, dependency baseline, XDG data locations, release commands,
-and disposable local update tests are documented in [Linux distribution support](docs/linux-distribution.md).
-The x86_64 launcher bundles Python/Tk and build dependencies; the game remains i686 and is compiled
-locally from your original disc. The existing Linux source tarball remains available.
-
-Compiling, playing, keeping saves and updating have been tested on CachyOS. The Steam Deck and other
-hardware haven't been tried yet.
