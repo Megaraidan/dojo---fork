@@ -10,10 +10,10 @@ import tempfile
 
 
 def smoke(source, runtime, root):
-    env = dict(os.environ, RECOMPLAUNCHER='1', DOJO_SERVER='127.0.0.1:7777',
+    env = dict(os.environ, DOJO_SERVER='127.0.0.1:7777',
                XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
                XDG_CACHE_HOME=str(root / 'cache'))
-    for key in ('APPIMAGE', 'APPDIR', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONHOME', 'PYTHONPATH'):
+    for key in ('RECOMPLAUNCHER', 'APPIMAGE', 'APPDIR', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONHOME', 'PYTHONPATH'):
         env.pop(key, None)
     code = '''import runpy,sys,tkinter as tk
 from pathlib import Path

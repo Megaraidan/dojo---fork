@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
+sys.path.append(str(Path(__file__).resolve().parent.parent / 'tools'))   # last: both folders have a test_linux_updates
 from make_linux_release import make_tarball
 
 
