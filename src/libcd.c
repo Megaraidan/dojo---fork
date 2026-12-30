@@ -12,6 +12,7 @@
 #include "cdrom.h"
 #include "host.h"
 #include "kernel_port.h"
+#include "mmio.h"
 
 #define RAW_SECTOR       2352
 #define SECTOR_BODY      2340 /* what a Size1 read delivers: the sector past its 12-byte sync */
@@ -182,9 +183,23 @@ static void Execute(u_char com, u_char *param, u_char *result)
 
 int CdInit(void)
 {
+    /* Retail CdInit -> CdReset(1) -> CD_initvol brings the SPU up for CD audio
+     * (SPUCNT enable/unmute/CD-mix, CDVOL and MVOL at max). The port's SPU starts
+     * zeroed and SpuInit only runs at the first bout, so mirror it here or
+     * everything before that (the first opening) mixes to silence. Register
+     * halfword indices from 0x1F801C00, as in spu.c. */
+    uint16_t *spu = (uint16_t *)MmioRegister(0x1F801C00);
+
     OpenDisc();
     memset(&sCd, 0, sizeof(sCd));
     sCd.syncStatus = CdlComplete;
+    if (spu[0xDC] == 0 && spu[0xDD] == 0) { /* CUR_MVOL_L/R still zero */
+        spu[0xC0] = 0x3FFF; /* MVOL_L */
+        spu[0xC1] = 0x3FFF; /* MVOL_R */
+    }
+    spu[0xD8] = 0x3FFF; /* CDVOL_L */
+    spu[0xD9] = 0x3FFF; /* CDVOL_R */
+    spu[0xD5] = 0x8000 | 0x4000 | 0x0001; /* SPUCNT: enable, unmute, CD mix */
     return 1;
 }
 
