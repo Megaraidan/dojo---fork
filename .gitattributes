@@ -1,0 +1,5 @@
+# Run on Linux, also when packed from a Windows checkout.
+*.sh text eol=lf
+*.py text eol=lf
+*.pyw text eol=lf
+packaging/linux/* text eol=lf

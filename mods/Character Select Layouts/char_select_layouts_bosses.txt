@@ -1,9 +1,11 @@
 --- a/include/select_ui.h
 +++ b/include/select_ui.h
-@@ -20,3 +20,7 @@
+@@ -20,3 +20,9 @@
  void InitSelectScreenUiState(void);
  int UpdateAndDrawSelectScreenUi(int mode, int leftArg, int rightArg);
 +#ifdef TARGET_PC
++#include "game_state.h" /* PLAY_MODE_VS */
++#include "pc_rules.h"
 +/* Character Select Layouts mod (pc_rules.h modes); Mode 1 outside VS. */
 +int CharSelectLayoutMode(void);
 +#endif

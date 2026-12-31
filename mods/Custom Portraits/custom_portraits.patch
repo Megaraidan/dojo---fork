@@ -1,8 +1,10 @@
 --- a/src/select_scene.c
 +++ b/src/select_scene.c
-@@ -171,3 +171,779 @@
+@@ -171,3 +171,797 @@
  static int gDefaultSelection[2][2]; /* only [0] is used */
  static struct MenuAnimState gSelectAnimations[MENU_ANIM_SLOT_COUNT];
++/* The Opposite Costume Toggle mod's (declared again here, so that this one also works without it). */
++static int gSelectOppositeCostume[2][PLAYABLE_CHARACTER_COUNT];
 +static const unsigned short gCustomPortraitPixels[6][966] = {
 +    {
 +        0x2221,0x2222,0x2222,0x2222,0x2222,0x2222,0xa755,0xccca,0xabbc,0xcbaa,0xaaac,0xcccc,0xcccc,0xcccc,0xcccc,0xcccc,
@@ -667,7 +669,8 @@
 + * toggled that character most recently (gSelectLastToggleSide, tracked
 + * by watching the opposite-costume bits flip; reset to 0 on init), not
 + * a bitwise OR of both sides. */
-+extern short gSelectSlotToCharacter[12]; /* defined below in this file */
++#include "pc_rules.h"
++extern short gSelectSlotToCharacter[]; /* defined below in this file; Bosses Select makes it longer */
 +static unsigned short sCustomVanillaPortraitPixels[6][966];
 +static unsigned short sCustomVanillaPortraitCluts[6][16];
 +static unsigned short sCustomVanillaBadgePixels[6][540];

@@ -32,6 +32,7 @@
 #include "pc_substep.h"
 #include "pc_rules.h"
 #include "savestate.h"
+#include "sharedstate.h"
 #include "vk_renderer.h"
 #include "gl_renderer.h"
 #include "settings.h"
@@ -266,7 +267,7 @@ void HostSetRumbleBuffers(unsigned char *bufA, long lenA, unsigned char *bufB, l
 static void SaveShot(const uint32_t *pixels, int w, int h);
 
 /* Which renderer drew the window (chosen in CreateRenderer, before the window exists: the Vulkan and
- * OpenGL window flags are fixed at creation). `auto` tries Vulkan, then OpenGL, then software. */
+ * OpenGL window flags are fixed at creation). `auto` tries Vulkan, then software. */
 enum { HOST_SOFTWARE, HOST_VULKAN, HOST_OPENGL };
 static int sBackend = HOST_SOFTWARE;
 static int sStartedRenderer = SETTINGS_RENDERER_AUTO; /* what was asked for, for the menu's text */
@@ -1148,9 +1149,8 @@ static void CreateRenderer(void)
         break;
     case SETTINGS_RENDERER_SOFTWARE:
         break;
-    default: /* auto: Vulkan, then OpenGL, then software */
+    default: /* auto: Vulkan, else software. OpenGL is only ever the player's choice. */
         if (TryVulkan(hidden)) return;
-        if (TryOpenGL(hidden)) return;
         break;
     }
     TrySoftware();
@@ -1256,6 +1256,14 @@ int main(int argc, char **argv)
     }
     sStartedRenderer = g_settings.renderer;
     CreateRenderer();
+    {
+        const char *iconPath = SDL_getenv("DOJO_ICON");
+        SDL_Surface *icon = iconPath ? SDL_LoadBMP(iconPath) : NULL;
+        if (icon) {
+            SDL_SetWindowIcon(sWindow, icon);
+            SDL_DestroySurface(icon);
+        }
+    }
     SDL_SetWindowTitle(sWindow, "Dojo   (F1: options)");
     if (g_settings.fullscreen) {
         SDL_SetWindowFullscreen(sWindow, true);
@@ -1268,7 +1276,10 @@ int main(int argc, char **argv)
             SDL_ResumeAudioStreamDevice(sAudio);
         }
     }
-    JukeboxInit(NULL); /* music/ beside the executable; scans and decodes on its own thread */
+    if (g_settings.jukeboxEnabled) {
+        /* The launcher's music folder, else music/ beside the executable; scans and decodes on its own thread. */
+        JukeboxInit(SDL_getenv("DOJO_MUSIC_DIR"));
+    }
     InputInit();
 
     g_pcTicksPerFrame = ChooseTicksPerFrame();
@@ -1459,7 +1470,9 @@ int main(int argc, char **argv)
                 every = text ? strtoul(text, NULL, 10) : 0;
             }
             if (every && sField % every == 0) {
-                fprintf(stderr, "hash %lu %016llx\n", sField, (unsigned long long)SaveStateHash());
+                /* (the second hash: what a Windows and a Linux build agree on, sharedstate.h) */
+                fprintf(stderr, "hash %lu %016llx %016llx\n", sField, (unsigned long long)SaveStateHash(),
+                        (unsigned long long)SharedStateHash(NULL));
             }
             {
                 /* DOJO_DUMP_STATE=field[,field...]: writes the save state there to state_<field>.bin, with

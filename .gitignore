@@ -1,4 +1,4 @@
-﻿# Build output. It holds code translated from the disc (generated/), so it must never be published.
+# Build output. It holds code translated from the disc (generated/), so it must never be published.
 build/
 __pycache__/
 
@@ -40,6 +40,9 @@ update.zip.part
 # Store art for the release page (not part of the repo).
 art/
 
+# AppImage packaging uses its own architecture-specific toolchain.
+toolchain-appimage/
+
 # Crash dumps from shell tools.
 *.stackdump
 
@@ -49,4 +52,3 @@ build-release/
 *.bak
 music/*
 !music/.gitkeep
-

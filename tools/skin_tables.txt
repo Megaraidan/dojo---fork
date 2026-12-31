@@ -1,3 +1,0 @@
-﻿#ifdef TARGET_PC
-int gSelectCancel[2];
-#endif

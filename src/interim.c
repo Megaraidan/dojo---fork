@@ -19,6 +19,12 @@ long _comb_control(unsigned long cmd, unsigned long arg, unsigned long param)
 
 static unsigned long sRandNext = 0x24040001;
 
+/* For the check that two machines play the same game (sharedstate.c). */
+const unsigned long *PsxRandState(void)
+{
+    return &sRandNext;
+}
+
 int PsxRand(void)
 {
     sRandNext = sRandNext * 0x41C64E6D + 0x3039;

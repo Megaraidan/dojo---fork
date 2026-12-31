@@ -58,7 +58,7 @@ extern const char *const SETTINGS_DOWNSAMPLES[SETTINGS_DOWNSAMPLE_COUNT]; /* "of
 #define SETTINGS_CRT_COUNT 4
 extern const char *const SETTINGS_CRTS[SETTINGS_CRT_COUNT]; /* "off", "scanlines", "aperture", "mask" */
 #define SETTINGS_RENDERER_COUNT    4
-#define SETTINGS_RENDERER_AUTO     0 /* Vulkan, then OpenGL, then software (at start-up) */
+#define SETTINGS_RENDERER_AUTO     0 /* Vulkan, else software (at start-up) */
 #define SETTINGS_RENDERER_VULKAN   1
 #define SETTINGS_RENDERER_OPENGL   2
 #define SETTINGS_RENDERER_SOFTWARE 3

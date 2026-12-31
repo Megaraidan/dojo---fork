@@ -35,6 +35,9 @@ endif()
 if(DOJO_PLATFORM STREQUAL "windows")
     set(CMAKE_C_COMPILER "${DOJO_TOOLCHAIN}/llvm-mingw/bin/i686-w64-mingw32-clang.exe" CACHE FILEPATH "" FORCE)
 elseif(DOJO_PLATFORM STREQUAL "linux")
+    # Zig 0.14.1 rejects CMake's --dependency-file linker option. Keep CMake's
+    # normal link dependency tracking without asking the linker to emit a depfile.
+    set(CMAKE_LINK_DEPENDS_USE_LINKER FALSE)
     # Zig's C compiler for 32-bit x86 Linux, through small scripts CMake can take as its tools. The glibc it
     # links against is an old one, so the game runs on any distribution since; the CPU is fixed rather than
     # the building machine's. Zig's own caches stay in the build folder.
@@ -88,11 +91,12 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 add_custom_command(
     OUTPUT ${GENERATED_DIR}/content/now_loading.inc
-    COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/extract_assets.py ${DOJO_DISC}
-            ${GENERATED_DIR} ${REPO_ROOT}
+    COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/extract_assets.py" "${DOJO_DISC}"
+            "${GENERATED_DIR}" "${REPO_ROOT}"
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/extract_assets.py ${REPO_ROOT}/config/bushidoblade/assets.tsv
             ${DOJO_DISC}
-    COMMENT "Extracting the loading-screen picture from the disc image")
+    COMMENT "Extracting the loading-screen picture from the disc image"
+    VERBATIM)
 add_custom_target(game_assets DEPENDS ${GENERATED_DIR}/content/now_loading.inc)
 
 if(DOJO_PLATFORM STREQUAL "windows")
@@ -117,8 +121,10 @@ set(PSX_C_FLAGS
     -Werror=implicit-function-declaration
     -Werror=incompatible-function-pointer-types)
 
-# Units whose data is simulation state put it in the sections a save state copies (src/sim_sections.h).
-set(SIM_SECTIONS -include ${CMAKE_CURRENT_SOURCE_DIR}/src/sim_sections.h)
+# Units whose data is simulation state put it in the sections a save state copies (src/sim_sections.h). A local the
+# original reads without having set it (Clang's -Wconditional-uninitialized lists some, UpdateFighterFrame's lastFrame
+# among them) is 0: each compiler made something else of it, and a Windows and a Linux player's games differed.
+set(SIM_SECTIONS -include ${CMAKE_CURRENT_SOURCE_DIR}/src/sim_sections.h -ftrivial-auto-var-init=zero)
 
 option(DOJO_TRACE "Keep a shadow call stack of the game's functions for crash reports" OFF)
 if(DOJO_TRACE)
@@ -144,7 +150,8 @@ function(translate_asm output)
         COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/mips2c.py ${GENERATED_DIR}/${output}
                 ${sources} -I ${REPO_ROOT}/include -I ${REPO_ROOT}/src/lib/gte
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/mips2c.py ${sources} ${includes}
-        COMMENT "Translating ${output} from assembly")
+        COMMENT "Translating ${output} from assembly"
+        VERBATIM)
     set_source_files_properties(${GENERATED_DIR}/${output} PROPERTIES COMPILE_OPTIONS "-Wno-everything")
 endfunction()
 
@@ -217,7 +224,8 @@ foreach(shader draw.vert draw.frag quad.vert paint.frag downsample.frag present.
         COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}/shaders
         COMMAND ${shader_command}
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
-        COMMENT "Compiling the ${shader} shader")
+        COMMENT "Compiling the ${shader} shader"
+        VERBATIM)
     list(APPEND SHADER_HEADERS ${shader_header})
 endforeach()
 add_custom_target(shaders DEPENDS ${SHADER_HEADERS})
@@ -242,15 +250,27 @@ add_custom_target(gl_shaders DEPENDS ${GL_SHADER_HEADERS})
 
 file(GLOB PORT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 
+# Which game this is, for the players of a match to compare (src/sharedstate.c): the decompilation's source, whatever
+# line endings it was fetched with. A changed game never meets the original online.
+file(GLOB_RECURSE GAME_FILES CONFIGURE_DEPENDS RELATIVE ${REPO_ROOT}
+    ${REPO_ROOT}/src/*.c ${REPO_ROOT}/src/*.h ${REPO_ROOT}/src/*.s ${REPO_ROOT}/include/*.h ${REPO_ROOT}/include/*.inc)
+list(SORT GAME_FILES COMPARE STRING CASE SENSITIVE)
+set(game_hashes "")
+foreach(game_file ${GAME_FILES})
+    file(READ ${REPO_ROOT}/${game_file} text)
+    string(REPLACE "\r" "" text "${text}")
+    string(SHA256 text_hash "${text}")
+    string(APPEND game_hashes "${game_file} ${text_hash}\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${REPO_ROOT}/${game_file})
+endforeach()
+string(SHA256 game_identity "${game_hashes}")
+string(SUBSTRING ${game_identity} 0 16 game_identity)
+message(STATUS "Game source: ${game_identity}")
+set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/sharedstate.c APPEND PROPERTY COMPILE_DEFINITIONS
+    DOJO_GAME_IDENTITY=0x${game_identity}ull)
+
 add_executable(dojo ${PORT_SOURCES} ${GENERATED_DIR}/asm_rec.c ${GENERATED_DIR}/libgte_rec.c
     ${GENERATED_DIR}/press_rec.c)
-# FAAD2 (src/faad2, LGPLv2): AAC decoding for the jukebox's .m4a support (see THIRD_PARTY.md).
-file(GLOB FAAD_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/faad2/libfaad/*.c)
-target_sources(dojo PRIVATE ${FAAD_SOURCES})
-target_include_directories(dojo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/faad2/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/faad2/libfaad)
-set_source_files_properties(${FAAD_SOURCES} PROPERTIES COMPILE_DEFINITIONS
-    "HAVE_INTTYPES_H=1;HAVE_MEMCPY=1;HAVE_STRING_H=1;HAVE_STRINGS_H=1;HAVE_SYS_STAT_H=1;HAVE_SYS_TYPES_H=1;APPLY_DRC;HAVE_LRINTF=1;PACKAGE_VERSION=\"2.11.2\"")
 add_dependencies(dojo shaders gl_shaders)
 # The port's emulated hardware is simulation state too; the host, renderer and context are not.
 foreach(sim_source gte.c kernel.c libcd.c libgpu.c gpu.c interim.c spu.c xa.c memory.c substep.c mdec.c)
@@ -262,9 +282,16 @@ set_property(SOURCE ${GENERATED_DIR}/asm_rec.c ${GENERATED_DIR}/libgte_rec.c ${G
 target_include_directories(dojo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include ${REPO_ROOT}/include
     ${GENERATED_DIR} ${VULKAN_HEADERS_DIR}/include)
 target_compile_definitions(dojo PRIVATE TARGET_PC _CRT_SECURE_NO_WARNINGS)
+# The options menu's row for the Character Select Layouts mod: only in a game built with it.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${REPO_ROOT}/src/select_ui.c)
+file(STRINGS ${REPO_ROOT}/src/select_ui.c CHAR_SELECT_LAYOUTS REGEX "CharSelectLayoutMode" LIMIT_COUNT 1)
+if(CHAR_SELECT_LAYOUTS)
+    target_compile_definitions(dojo PRIVATE DOJO_CHAR_SELECT_LAYOUTS)
+endif()
 target_compile_options(dojo PRIVATE -std=gnu11 -fno-strict-aliasing -fwrapv -fno-omit-frame-pointer)
 add_custom_command(TARGET dojo POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SDL3_RUNTIME} $<TARGET_FILE_DIR:dojo>)
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SDL3_RUNTIME}" $<TARGET_FILE_DIR:dojo>
+    VERBATIM)
 if(DOJO_PLATFORM STREQUAL "windows")
     target_link_libraries(dojo PRIVATE dojo_game dojo_lib SDL3 ws2_32)
     # Fixed at 0x400000 with no relocations (every address the game sees fits 24 bits), above 2 GB too (the

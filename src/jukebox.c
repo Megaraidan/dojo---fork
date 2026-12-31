@@ -21,7 +21,6 @@
 #define DR_MP3_IMPLEMENTATION
 #include "dr_mp3.h"
 #include "stb_vorbis.h" /* Ogg Vorbis decoding (single-file, this TU only) */
-#include "neaacdec.h" /* FAAD2 AAC decoding for .m4a (src/faad2, LGPLv2) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -171,10 +170,10 @@ static JbList JbScanDir(const char *relDir)
     memset(&list, 0, sizeof(list));
     snprintf(dir, sizeof(dir), "%s%s", sMusicDir, relDir);
     {
-        static const char *const patterns[4] = {"*.mp3", "*.m4a", "*.ogg", "*.wav"};
+        static const char *const patterns[3] = {"*.mp3", "*.ogg", "*.wav"};
         int ext;
         list.files = (char **)SDL_malloc(sizeof(char *) * JB_MAX_TRACKS);
-        for (ext = 0; ext < 4; ext++) {
+        for (ext = 0; ext < 3; ext++) {
             entries = SDL_GlobDirectory(dir, patterns[ext], SDL_GLOB_CASEINSENSITIVE, &count);
             if (!entries) {
                 continue;
@@ -841,312 +840,6 @@ static int JbMp4DescLen(const unsigned char *data, size_t size, size_t *pos, siz
     return 0;
 }
 
-/* .m4a: a bounds-checked MP4 demuxer (first soun trak's sample table) feeding FAAD2. ALAC,
- * fragmented MP4 (any top-level moof) and missing/invalid esds are rejected to the XA fallback. */
-static int16_t *JbDecodeM4a(const unsigned char *data, size_t size, uint64_t *framesOut,
-                            int *channelsOut, int *rateOut)
-{
-    size_t moovO, moovE, trakO, trakE, mdiaO, mdiaE, minfO, minfE, stblO, stblE;
-    size_t stsdO, stsdE, stszO, stszE, stscO, stscE, offO, offE, esdsO, esdsE;
-    size_t pos, entryOff, entryEnd, p;
-    uint32_t sampleCount, fixedSize = 0, chunkCount, stscCount;
-    uint64_t *chunkOffsets = NULL, *sampleOffsets = NULL;
-    uint32_t *sampleSizes = NULL, *stsc = NULL;
-    unsigned char asc[64];
-    uint32_t ascLen = 0;
-    int mp4aChannels = 0, mp4aRate = 0, is64 = 0, found = 0;
-    NeAACDecHandle dec = NULL;
-    int16_t *pcm = NULL;
-    uint64_t frames = 0, capFrames = 0;
-    uint32_t sampleIdx;
-
-    /* Fragmented MP4 (any top-level moof) is rejected up front. */
-    for (pos = 0; pos + 8 <= size;) {
-        uint32_t sz32 = JbRd32be(data + pos);
-        uint64_t boxSize;
-        size_t hdr = 8;
-        if (memcmp(data + pos + 4, "moof", 4) == 0) {
-            return NULL;
-        }
-        if (sz32 == 1) {
-            if (pos + 16 > size) {
-                return NULL;
-            }
-            boxSize = JbRd64be(data + pos + 8);
-            hdr = 16;
-        } else if (sz32 == 0) {
-            boxSize = size - pos;
-        } else {
-            boxSize = sz32;
-        }
-        (void)hdr;
-        if (boxSize < 8 || pos + boxSize > size) {
-            return NULL;
-        }
-        pos += (size_t)boxSize;
-    }
-
-    if (!JbMp4Find(data, size, 0, size, "moov", &moovO, &moovE)) {
-        return NULL;
-    }
-    /* First trak whose mdia/hdlr is 'soun'. */
-    for (pos = moovO; JbMp4Find(data, size, pos, moovE, "trak", &trakO, &trakE);) {
-        size_t hdlrO, hdlrE;
-        size_t next = trakE;
-        if (JbMp4Find(data, size, trakO, trakE, "mdia", &mdiaO, &mdiaE) &&
-            JbMp4Find(data, size, mdiaO, mdiaE, "hdlr", &hdlrO, &hdlrE) &&
-            hdlrE - hdlrO >= 12 && memcmp(data + hdlrO + 8, "soun", 4) == 0) {
-            found = 1;
-            break;
-        }
-        pos = next;
-        if (pos >= moovE) {
-            break;
-        }
-    }
-    if (!found || !JbMp4Find(data, size, mdiaO, mdiaE, "minf", &minfO, &minfE) ||
-        !JbMp4Find(data, size, minfO, minfE, "stbl", &stblO, &stblE)) {
-        return NULL;
-    }
-
-    /* stsd: first entry must be mp4a; capture channels/rate and the esds AudioSpecificConfig. */
-    if (!JbMp4Find(data, size, stblO, stblE, "stsd", &stsdO, &stsdE) || stsdE - stsdO < 16) {
-        return NULL;
-    }
-    entryOff = stsdO + 8;
-    if (entryOff + 8 > stsdE) {
-        return NULL;
-    }
-    {
-        uint32_t entrySize = JbRd32be(data + entryOff);
-        if (entrySize < 36 || entryOff + entrySize > stsdE ||
-            memcmp(data + entryOff + 4, "mp4a", 4) != 0) {
-            return NULL; /* ALAC and everything else: fallback */
-        }
-        entryEnd = entryOff + entrySize;
-        mp4aChannels = JbRd16be(data + entryOff + 24);
-        mp4aRate = (int)(JbRd32be(data + entryOff + 32) >> 16);
-    }
-    if (!JbMp4Find(data, size, entryOff + 36, entryEnd, "esds", &esdsO, &esdsE)) {
-        return NULL;
-    }
-    /* esds: fullbox header, then 0x03 (ES) -> 0x04 (decoder config, 13-byte head) -> 0x05 (ASC). */
-    p = esdsO + 4;
-    if (p >= esdsE || data[p++] != 0x03) {
-        return NULL;
-    }
-    {
-        uint32_t len;
-        unsigned char flags;
-        if (!JbMp4DescLen(data, size, &p, esdsE, &len) || p + 3 > esdsE) {
-            return NULL;
-        }
-        p += 2; /* ES_ID */
-        flags = data[p++];
-        if (flags & 0x80) {
-            p += 2; /* dependsOn_ES_ID */
-        }
-        if (flags & 0x40) {
-            if (p >= esdsE) {
-                return NULL;
-            }
-            p += 1 + data[p];
-        }
-        if (flags & 0x20) {
-            p += 2; /* OCR_ES_ID */
-        }
-        if (p >= esdsE || data[p++] != 0x04 || !JbMp4DescLen(data, size, &p, esdsE, &len)) {
-            return NULL;
-        }
-        p += 13;
-        if (p >= esdsE || data[p++] != 0x05 || !JbMp4DescLen(data, size, &p, esdsE, &len)) {
-            return NULL;
-        }
-        if (len == 0 || len > sizeof(asc) || p + len > esdsE) {
-            return NULL;
-        }
-        memcpy(asc, data + p, len);
-        ascLen = len;
-    }
-
-    /* Sample tables. */
-    if (!JbMp4Find(data, size, stblO, stblE, "stsz", &stszO, &stszE) || stszE - stszO < 12) {
-        return NULL;
-    }
-    fixedSize = JbRd32be(data + stszO + 4);
-    sampleCount = JbRd32be(data + stszO + 8);
-    if (sampleCount == 0 || sampleCount > (1u << 22)) {
-        return NULL;
-    }
-    if (fixedSize == 0 && (uint64_t)stszE - (stszO + 12) < (uint64_t)sampleCount * 4) {
-        return NULL;
-    }
-    if (!JbMp4Find(data, size, stblO, stblE, "stsc", &stscO, &stscE) || stscE - stscO < 8) {
-        return NULL;
-    }
-    stscCount = JbRd32be(data + stscO + 4);
-    if (stscCount == 0 || stscCount > (1u << 20) ||
-        (uint64_t)stscE - (stscO + 8) < (uint64_t)stscCount * 12) {
-        return NULL;
-    }
-    stsc = (uint32_t *)SDL_malloc((size_t)stscCount * 3 * sizeof(uint32_t));
-    for (pos = 0; pos < stscCount; pos++) {
-        stsc[pos * 3 + 0] = JbRd32be(data + stscO + 8 + pos * 12);
-        stsc[pos * 3 + 1] = JbRd32be(data + stscO + 8 + pos * 12 + 4);
-        stsc[pos * 3 + 2] = JbRd32be(data + stscO + 8 + pos * 12 + 8);
-    }
-    if (JbMp4Find(data, size, stblO, stblE, "co64", &offO, &offE)) {
-        is64 = 1;
-    } else if (!JbMp4Find(data, size, stblO, stblE, "stco", &offO, &offE)) {
-        SDL_free(stsc);
-        return NULL;
-    }
-    if (offE - offO < 8) {
-        SDL_free(stsc);
-        return NULL;
-    }
-    chunkCount = JbRd32be(data + offO + 4);
-    if (chunkCount == 0 || chunkCount > (1u << 22) ||
-        (uint64_t)offE - (offO + 8) < (uint64_t)chunkCount * (is64 ? 8 : 4)) {
-        SDL_free(stsc);
-        return NULL;
-    }
-    chunkOffsets = (uint64_t *)SDL_malloc((size_t)chunkCount * sizeof(uint64_t));
-    sampleOffsets = (uint64_t *)SDL_malloc((size_t)sampleCount * sizeof(uint64_t));
-    sampleSizes = (uint32_t *)SDL_malloc((size_t)sampleCount * sizeof(uint32_t));
-    if (!chunkOffsets || !sampleOffsets || !sampleSizes) {
-        SDL_free(stsc);
-        SDL_free(chunkOffsets);
-        SDL_free(sampleOffsets);
-        SDL_free(sampleSizes);
-        return NULL;
-    }
-    {
-        uint32_t ci;
-        for (ci = 0; ci < chunkCount; ci++) {
-            chunkOffsets[ci] = is64 ? JbRd64be(data + offO + 8 + (size_t)ci * 8)
-                                    : (uint64_t)JbRd32be(data + offO + 8 + (size_t)ci * 4);
-        }
-    }
-    sampleIdx = 0;
-    {
-        uint32_t ci, e;
-        for (ci = 1; ci <= chunkCount && sampleIdx < sampleCount; ci++) {
-            uint32_t spc = 0;
-            uint64_t at = chunkOffsets[ci - 1];
-            for (e = 0; e < stscCount; e++) {
-                if (stsc[e * 3 + 0] <= ci) {
-                    spc = stsc[e * 3 + 1];
-                }
-            }
-            {
-                uint32_t s;
-                for (s = 0; s < spc && sampleIdx < sampleCount; s++, sampleIdx++) {
-                    uint32_t sz = fixedSize ? fixedSize
-                                             : JbRd32be(data + stszO + 12 + (size_t)sampleIdx * 4);
-                    if (sz == 0 || at + sz > size) {
-                        SDL_free(stsc);
-                        SDL_free(chunkOffsets);
-                        SDL_free(sampleOffsets);
-                        SDL_free(sampleSizes);
-                        return NULL;
-                    }
-                    sampleOffsets[sampleIdx] = at;
-                    sampleSizes[sampleIdx] = sz;
-                    at += sz;
-                }
-            }
-        }
-    }
-    SDL_free(stsc);
-    SDL_free(chunkOffsets);
-    if (sampleIdx != sampleCount) {
-        SDL_free(sampleOffsets);
-        SDL_free(sampleSizes);
-        return NULL;
-    }
-
-    /* Decode with FAAD2 (raw AAC frames, config from esds). */
-    dec = NeAACDecOpen();
-    if (!dec) {
-        SDL_free(sampleOffsets);
-        SDL_free(sampleSizes);
-        return NULL;
-    }
-    {
-        unsigned long sr = 0;
-        unsigned char chn = 0;
-        if (NeAACDecInit2(dec, asc, ascLen, &sr, &chn) < 0) {
-            NeAACDecClose(dec);
-            SDL_free(sampleOffsets);
-            SDL_free(sampleSizes);
-            return NULL;
-        }
-        if (sr) {
-            mp4aRate = (int)sr;
-        }
-        if (chn) {
-            mp4aChannels = chn;
-        }
-    }
-    {
-        uint32_t si;
-        int decodeChannels = mp4aChannels > 0 ? mp4aChannels : 2;
-        int decodeRate = mp4aRate;
-        for (si = 0; si < sampleCount; si++) {
-            NeAACDecFrameInfo info;
-            void *out = NeAACDecDecode(dec, &info,
-                                       (unsigned char *)(data + sampleOffsets[si]),
-                                       sampleSizes[si]);
-            uint64_t here;
-            if (info.error || !out || info.samples == 0 || info.channels <= 0) {
-                continue;
-            }
-            here = info.samples / info.channels;
-            if (frames + here > ((uint64_t)1 << 27)) {
-                SDL_free(pcm);
-                NeAACDecClose(dec);
-                SDL_free(sampleOffsets);
-                SDL_free(sampleSizes);
-                return NULL;
-            }
-            if (frames + here > capFrames) {
-                uint64_t newCap = capFrames ? capFrames : 65536;
-                int16_t *nb;
-                while (newCap < frames + here) {
-                    newCap *= 2;
-                }
-                nb = (int16_t *)SDL_realloc(pcm, (size_t)(newCap * info.channels) * sizeof(int16_t));
-                if (!nb) {
-                    SDL_free(pcm);
-                    NeAACDecClose(dec);
-                    SDL_free(sampleOffsets);
-                    SDL_free(sampleSizes);
-                    return NULL;
-                }
-                pcm = nb;
-                capFrames = newCap;
-            }
-            memcpy(pcm + (size_t)(frames * info.channels), out,
-                   (size_t)info.samples * sizeof(int16_t));
-            decodeChannels = info.channels;
-            decodeRate = (int)info.samplerate;
-            frames += here;
-        }
-        NeAACDecClose(dec);
-        SDL_free(sampleOffsets);
-        SDL_free(sampleSizes);
-        if (!pcm || frames == 0) {
-            SDL_free(pcm);
-            return NULL;
-        }
-        *framesOut = frames;
-        *channelsOut = decodeChannels;
-        *rateOut = decodeRate;
-        return pcm;
-    }
-}
-
 static int JbHasSuffixCi(const char *path, const char *suffix)
 {
     size_t lp = strlen(path), ls = strlen(suffix), i;
@@ -1169,7 +862,7 @@ static int JbHasSuffixCi(const char *path, const char *suffix)
 }
 
 /* Decodes one file whole into a fresh PCM buffer (worker thread only). Magic bytes decide the
- * decoder (RIFF, OggS, ftyp at offset 4, else MP3 frame sync); the extension is the fallback for
+ * decoder (RIFF, OggS, else MP3 frame sync); the extension is the fallback for
  * anything unrecognized, so misnamed files still decode. A 256 MB size guard bounds memory. */
 static int16_t *JbDecodeFile(const char *path, uint64_t *framesOut, int *channelsOut, int *rateOut)
 {
@@ -1189,16 +882,12 @@ static int16_t *JbDecodeFile(const char *path, uint64_t *framesOut, int *channel
         pcm = JbDecodeWav(data, size, framesOut, channelsOut, rateOut);
     } else if (size >= 4 && memcmp(data, "OggS", 4) == 0) {
         pcm = JbDecodeOgg(data, size, framesOut, channelsOut, rateOut);
-    } else if (size >= 8 && memcmp(data + 4, "ftyp", 4) == 0) {
-        pcm = JbDecodeM4a(data, size, framesOut, channelsOut, rateOut);
     } else if (size >= 2 && data[0] == 0xff && (data[1] & 0xe0) == 0xe0) {
         pcm = JbDecodeMp3(data, size, framesOut, channelsOut, rateOut);
     } else if (JbHasSuffixCi(path, ".wav")) {
         pcm = JbDecodeWav(data, size, framesOut, channelsOut, rateOut);
     } else if (JbHasSuffixCi(path, ".ogg")) {
         pcm = JbDecodeOgg(data, size, framesOut, channelsOut, rateOut);
-    } else if (JbHasSuffixCi(path, ".m4a") || JbHasSuffixCi(path, ".mp4")) {
-        pcm = JbDecodeM4a(data, size, framesOut, channelsOut, rateOut);
     } else if (JbHasSuffixCi(path, ".mp3")) {
         pcm = JbDecodeMp3(data, size, framesOut, channelsOut, rateOut);
     }
@@ -1594,6 +1283,11 @@ static void JbReresolveLocked(void)
 }
 
 /* -------------------------------------------------------------- public API */
+
+int JukeboxReady(void)
+{
+    return sMutex != NULL;
+}
 
 void JukeboxInit(const char *musicDir)
 {

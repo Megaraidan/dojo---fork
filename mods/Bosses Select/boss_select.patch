@@ -865,11 +865,12 @@
  
 --- a/src/select_ui.c
 +++ b/src/select_ui.c
-@@ -28,7 +28,17 @@
+@@ -28,7 +28,18 @@
  static int gWeaponStampShakeP1;
  static int gWeaponStampShakeP2;
  
 -#define SELECT_CHAR_SLOT_COUNT      6
++#include "game_state.h" /* PLAY_MODE_VS */
 +#define SELECT_CHAR_SLOT_COUNT          12 /* storage maximum */
 +#define SELECT_CHAR_SLOT_COUNT_VANILLA  6
 +#ifdef TARGET_PC

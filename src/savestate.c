@@ -181,6 +181,22 @@ uint64_t SaveStateHash(void)
     return h;
 }
 
+const uint8_t *SaveStateFind(const uint8_t *state, const void *address, size_t size)
+{
+    Region r[5];
+    int i, n = Regions(r);
+    const uint8_t *p = address;
+    for (i = 0; i < n; i++) {
+        if (p >= r[i].base && p + size <= r[i].base + r[i].size) {
+            return state ? state + (p - r[i].base) : p;
+        }
+        if (state) {
+            state += r[i].size;
+        }
+    }
+    return NULL;
+}
+
 void SaveStatePrintRegions(FILE *out)
 {
     Region r[5];

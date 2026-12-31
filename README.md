@@ -84,37 +84,39 @@ looks for `game_files/Bushido Blade (USA).bin` in the folder it is started from 
 
 ### Playing on Linux
 
-The game is the same program built for Linux: 32-bit, like the Windows one (the game is 32-bit code through
-and through), so it needs a 64-bit kernel with 32-bit support, glibc 2.38 or newer (the bundled SDL's
-minimum: Ubuntu 24.04, Debian 13, Fedora 39 and later), and the 32-bit graphics, sound and window libraries
-Steam needs too:
+1. Download `Dojo-<version>-linux-x86_64.AppImage` from the [Releases](https://github.com/tisquantum/dojo/releases)
+   page, allow it to run (its file properties, or `chmod +x`), and open it.
+2. Then as on Windows: choose your disc image, your settings, and **Play** (the first time builds the game).
+
+It brings the launcher's Python, the build tools and SDL. The game itself is 32-bit code through and through, like
+the Windows one, so it needs a 64-bit kernel with 32-bit support, a 32-bit glibc (2.31 or newer) and your graphics
+driver's 32-bit Vulkan: what Steam needs too. Your files are in `~/.config/dojo`, `~/.local/share/dojo` and
+`~/.cache/dojo` ([more](docs/linux-distribution.md)). RecompLauncher installs it too, and keeps everything in the
+game's own folder.
+
+Online, Windows and Linux players play each other. DualSense haptics are Windows only (Linux gets the controller's
+rumble).
+
+**The tarball**, `Dojo-<version>-linux.tar.gz`, is the same program as a plain folder, for a system where AppImages
+don't open: unpack it anywhere (`tar xf Dojo-<version>-linux.tar.gz`) and run `Dojo.sh` in it. It doesn't update
+itself: download the new one.
+
+**The 32-bit libraries**, if your system hasn't got them:
 
 - Debian / Ubuntu: `sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install
   libc6:i386 mesa-vulkan-drivers:i386 libvulkan1:i386 libx11-6:i386 libxext6:i386 libxcursor1:i386
-  libxi6:i386 libxrandr2:i386 libxss1:i386 libxfixes3:i386 libxkbcommon0:i386 libwayland-client0:i386
-  libwayland-cursor0:i386 libwayland-egl1:i386 libdecor-0-0:i386 libasound2t64:i386 libpulse0:i386
-  libpipewire-0.3-0t64:i386 libdrm2:i386 libgbm1:i386 libsndio7.0:i386` (NVIDIA's driver brings its own
-  32-bit Vulkan: install its 32-bit libraries instead of mesa's), and `python3-tk` for the launcher.
+  libxi6:i386 libxrandr2:i386 libxkbcommon0:i386 libwayland-client0:i386 libwayland-cursor0:i386
+  libwayland-egl1:i386 libpulse0:i386` (NVIDIA's driver brings its own 32-bit Vulkan: install its 32-bit
+  libraries instead of mesa's).
 - Arch: enable `[multilib]`, then `sudo pacman -S lib32-glibc lib32-vulkan-icd-loader lib32-mesa
   lib32-vulkan-radeon` (or `lib32-vulkan-intel`, or `lib32-nvidia-utils`) `lib32-libx11 lib32-libxext
-  lib32-libxcursor lib32-libxi lib32-libxrandr lib32-libxss lib32-libxkbcommon lib32-wayland lib32-libdecor
-  lib32-alsa-lib lib32-libpulse lib32-pipewire tk`.
+  lib32-libxcursor lib32-libxi lib32-libxrandr lib32-libxkbcommon lib32-wayland lib32-libpulse`.
 
-1. Download `Dojo-<version>-linux.tar.gz` from the [Releases](https://github.com/tisquantum/dojo/releases)
-   page and unpack it anywhere (`tar xf Dojo-<version>-linux.tar.gz`).
-2. In its folder, run **`python3 launcher.pyw`**. The first time, the **Build** tab's **Fetch toolchain**
-   downloads the Linux toolchain (Zig, CMake, Ninja, SDL3, glslang: about 120 MB, each checked by SHA-256).
-3. Then as on Windows: choose your disc image, your settings, and **Play** (the first time builds the game).
-
-Without the launcher: `python3 tools/fetch_toolchain.py`, then
+**From a checkout**: `python3 launcher.pyw` (needs `python3-tk`), whose **Build** tab's **Fetch toolchain** downloads the
+tools, or without the launcher `python3 tools/fetch_toolchain.py`, then
 `toolchain/cmake/bin/cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOJO_DECOMP_DIR=decomp
--DDOJO_DISC=<your disc .bin>`, `toolchain/cmake/bin/cmake --build build`, and `build/dojo "<your disc .bin>"`
-(it finds `libSDL3.so.0` beside it).
-
-Online, Linux players play Linux players: the two builds are different programs, so their simulations can't
-be compared, and quick play pairs each only with its own. Updates don't install themselves on Linux: download
-the new tarball and keep `saves/` and `build/dojo.ini`. DualSense haptics are Windows only (Linux gets the
-controller's rumble).
+-DDOJO_DISC=<your disc .bin>`, `toolchain/cmake/bin/cmake --build build`, and `build/dojo "<your disc .bin>"`. The SDL
+fetched this way is Debian's, which needs glibc 2.38 or newer and more 32-bit libraries.
 
 ### Controls
 
@@ -210,7 +212,9 @@ Press **F1** in the game and choose **Play online**:
   server: **Host directly** (the host forwards UDP port 7778 on their router to play over the internet) and the
   friend uses **Join directly by address**.
 - **King of the Hill**: the winner stays on and challengers wait in line, watching the current fight. Public,
-  or private by code.
+  or private by code. The king fights on as their last fight left them, with the same character, weapon and
+  wounds; the challenger chooses the arena; and a player who takes more than 30 seconds over a choice loses
+  their place to the next in line.
 
 Matches use rollback netcode, and players with different refresh rates can play each other. The input delay
 follows the connection (0 on a LAN), and the controllers are read before every tick of the simulation, so at
@@ -266,7 +270,7 @@ exactly).
 
 Online: **Play online** in the menu (F1) offers quick play, private matches (one player creates a room and
 reads its six-letter code to the other), and King of the Hill (the winner stays on, the others wait in line;
-a hill can be public or private by code), through the matchmaking server in `port/server`. A private match
+a hill can be public or private by code; its own rules are in `sdk/include/pc_hill.h`), through the matchmaking server in `port/server`. A private match
 can also go player to player with no server: **Host directly** waits on UDP port 7778 (`p2p_port` in
 `dojo.ini`; forward it on the router to play over the internet) and shows this PC's addresses, and **Join
 directly by address** connects to one. The rest go through the server (its README says
@@ -288,7 +292,8 @@ select; F11 full screen (all rebindable in F1, Controls). Saves go to `saves/bu0
 
 For development: `port/check.sh` syntax-checks the game against the SDK headers; `port/undefined.sh`
 builds and lists what the link still lacks. Scripted runs use environment variables: `DOJO_PRESS`
-(`field:buttons,...`, `p2` for the second pad), `DOJO_SHOT_EVERY` (BMP screenshots), `DOJO_EXIT_FIELD`,
+(`field:buttons,...`, `p2` for the second pad; the field is the emulated one, so an online match's start from
+field 802, its starting state's), `DOJO_SHOT_EVERY` (BMP screenshots), `DOJO_EXIT_FIELD`,
 `DOJO_FAST` (no real-time pacing), `DOJO_ONLINE` (`quick`, `create`, `join:CODE`, `koth`,
 `koth:CODE`: online play from a script), `DOJO_SERVER`, `DOJO_NO_DIRECT` (always relay), `DOJO_MENU_AT` (open the options menu at a field and save its
 picture), `DOJO_APPLY_AT` (`field:scale=N,field:vsync=N,field:fps=N`, settings changed mid-run), `DOJO_HASH_EVERY` (log the simulation's hash), `DOJO_STATE_TEST=F,G`
@@ -356,8 +361,10 @@ memory, signals for the register faults and crash reports, BSD sockets (`src/net
 switch without Windows' exception-chain bookkeeping (`src/context.c`). The program is linked at 0x400000 too,
 not position-independent; COFF's ordered `$` sections, which gather the simulation's variables for save
 states, are gathered by a few lines of linker script on ELF (`linux.ld`). Its states differ from the Windows
-build's (other code, other addresses), so online the disc identity a player is matched by carries the system
-too, and each plays its own.
+build's only where they hold addresses and in the padding between variables, so what the players of a match
+compare is the fight itself, variable by variable (`src/sharedstate.c`), with the game's source each was built
+from: Windows and Linux play each other, a changed game plays only its own. `tools/statediff.py` compares a
+Windows and a Linux state by name, and `tools/test_crossplay.py` plays matches between the two.
 
 **Display.** The Vulkan renderer draws the picture at `scale` times the console's resolution; the display
 modes take it from there (`shaders/present.frag`): filtered as it is, averaged down to the window

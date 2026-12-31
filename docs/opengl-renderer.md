@@ -1414,9 +1414,8 @@ static void CreateRenderer(void)
         break;
     case SETTINGS_RENDERER_SOFTWARE:
         break;
-    default: /* AUTO: Vulkan, then OpenGL, then software */
+    default: /* AUTO: Vulkan, else software; OpenGL is only ever the player's choice */
         if (TryVulkan(hidden)) return;
-        if (TryOpenGL(hidden)) return;
         break;
     }
     TrySoftware();

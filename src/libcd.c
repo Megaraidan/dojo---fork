@@ -12,6 +12,7 @@
 #include "cdrom.h"
 #include "host.h"
 #include "kernel_port.h"
+#include "mmio.h"
 
 #define RAW_SECTOR       2352
 #define SECTOR_BODY      2340 /* what a Size1 read delivers: the sector past its 12-byte sync */
@@ -182,9 +183,23 @@ static void Execute(u_char com, u_char *param, u_char *result)
 
 int CdInit(void)
 {
+    /* Retail CdInit -> CdReset(1) -> CD_initvol brings the SPU up for CD audio
+     * (SPUCNT enable/unmute/CD-mix, CDVOL and MVOL at max). The port's SPU starts
+     * zeroed and SpuInit only runs at the first bout, so mirror it here or
+     * everything before that (the first opening) mixes to silence. Register
+     * halfword indices from 0x1F801C00, as in spu.c. */
+    uint16_t *spu = (uint16_t *)MmioRegister(0x1F801C00);
+
     OpenDisc();
     memset(&sCd, 0, sizeof(sCd));
     sCd.syncStatus = CdlComplete;
+    if (spu[0xDC] == 0 && spu[0xDD] == 0) { /* CUR_MVOL_L/R still zero */
+        spu[0xC0] = 0x3FFF; /* MVOL_L */
+        spu[0xC1] = 0x3FFF; /* MVOL_R */
+    }
+    spu[0xD8] = 0x3FFF; /* CDVOL_L */
+    spu[0xD9] = 0x3FFF; /* CDVOL_R */
+    spu[0xD5] = 0x8000 | 0x4000 | 0x0001; /* SPUCNT: enable, unmute, CD mix */
     return 1;
 }
 
@@ -365,6 +380,10 @@ void CdVerticalBlank(void)
 #define ST_SECTOR_OFFSET 2
 #define ST_SECTOR_SIZE   3
 #define ST_FRAME_NO      4
+/* Sector submode bits as they appear in this stream: the interleaved audio sectors are
+ * Form 2 (0x20 set), the video sectors are not. The ending movies' video sectors carry
+ * submode 0x42, which the old data test (0x08) rejected, so their ring never completed
+ * and playback hung on a black screen. */
 #define SUBMODE_AUDIO    0x20
 #define SUBMODE_DATA     0x40
 #define STREAM_POLL_LINES 16 /* about what a poll of an empty ring takes the console */

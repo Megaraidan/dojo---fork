@@ -52,6 +52,8 @@ typedef struct JukeboxTargetInfo {
 /* Starts the worker thread, loads music/jukebox.ini and requests the first folder scan.
  * musicDir NULL means "music" beside the executable. Initial values come from the settings
  * (master toggle, volume, default shuffle) and the assignments file (custom mode, muted). */
+/* Whether it was started: only when the player turned it on (the setting, at the start). */
+int JukeboxReady(void);
 void JukeboxInit(const char *musicDir);
 void JukeboxShutdown(void);
 

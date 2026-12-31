@@ -229,6 +229,22 @@ void PcGameHold(int percent, const char *what)
     sGameHoldUntil = SDL_GetTicksNS() + (Uint64)GAME_UI_MS * 1000000ull;
 }
 
+/* A row for something the player hasn't turned on: neither drawn nor stopped at. */
+static int RowHidden(int row)
+{
+    if (sPage == PAGE_MAIN) {
+        return row == MAIN_JUKEBOX && !JukeboxReady();
+    }
+    if (sPage == PAGE_OPTIONS && row == OPT_CHAR_SELECT_LAYOUT) {
+#ifdef DOJO_CHAR_SELECT_LAYOUTS
+        return !g_settings.extras;
+#else
+        return 1;
+#endif
+    }
+    return 0;
+}
+
 /* The previous page; from the waiting page, leaving the queue or room. */
 static void Back(void)
 {
@@ -875,7 +891,9 @@ static void Move(int dir)
         sDirty = 1;
         return;
     }
-    sRow = Step(sRow, dir, 0, sRowCounts[sPage] - 1);
+    do {
+        sRow = Step(sRow, dir, 0, sRowCounts[sPage] - 1);
+    } while (RowHidden(sRow));
     sDirty = 1;
 }
 
@@ -2163,6 +2181,9 @@ static void DrawBindingRow(float left, float y, int row, int selected)
 /* The height of a page's row, with the controls table's header before its first binding. */
 static float RowHeight(int row)
 {
+    if (RowHidden(row)) {
+        return 0;
+    }
     return sPage == PAGE_CONTROLS && row == CTL_BIND ? ROW_H + TABLE_HEADER_H : ROW_H;
 }
 
@@ -2226,6 +2247,9 @@ static void DrawMenu(void)
         int binding = sPage == PAGE_CONTROLS && row >= CTL_BIND && row < CTL_BACK;
         const char *labelText;
         int hasValue = 0;
+        if (RowHidden(row)) {
+            continue;
+        }
         if (sPage == PAGE_CONTROLS && row == CTL_BIND) {
             DrawTableHeader(left, y);
             y += TABLE_HEADER_H;
