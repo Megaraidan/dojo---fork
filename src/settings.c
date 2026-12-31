@@ -13,10 +13,10 @@ const char *const SETTINGS_CRTS[SETTINGS_CRT_COUNT] = {"off", "scanlines", "aper
 const char *const SETTINGS_RENDERERS[SETTINGS_RENDERER_COUNT] = {"auto", "vulkan", "opengl", "software"};
 const char *const SETTINGS_CHAR_SELECT_LAYOUTS[SETTINGS_CHAR_SELECT_LAYOUT_COUNT] = {"mode1", "mode2"};
 
-int g_charSelectLayout; /* pc_rules.h: the Character Select Layouts mode the game reads live */
+int g_charSelectLayout, g_customPortraits; /* pc_rules.h: the game reads them live */
 
 Settings g_settings = {0, 4, SETTINGS_ASPECT_AUTO, SETTINGS_RENDERER_AUTO, 0, 0, 100, 0, 0, 50, 100, 1, 0, {"auto", "auto"}, {"", ""}, {{0}}, {0},
-                       "", "dojo-matchmaker.fly.dev:7777", 7778, 1, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 0};
+                       "", "dojo-matchmaker.fly.dev:7777", 7778, 1, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 0};
 
 static int sScripted;
 
@@ -33,6 +33,9 @@ static const struct {
     {"online_first_to", &g_settings.firstTo},
     {"fix_original_bugs", &g_settings.fixBugs}, {"extras", &g_settings.extras},
     {"japanese_blood", &g_settings.jpBlood},
+    {"bosses_select", &g_settings.bosses}, {"other_costumes", &g_settings.costumes},
+    {"more_arenas", &g_settings.arenas}, {"faster_loading", &g_settings.fastLoading},
+    {"custom_portraits", &g_settings.customPortraits},
     {"jukebox_enabled", &g_settings.jukeboxEnabled}, {"jukebox_volume", &g_settings.jukeboxVolume},
     {"jukebox_shuffle", &g_settings.jukeboxShuffle},
     {"crt_curvature", &g_settings.crtCurvature},
@@ -201,12 +204,18 @@ void SettingsLoad(int scripted)
     g_settings.fixBugs = Clamp(g_settings.fixBugs, 0, 1);
     g_settings.extras = Clamp(g_settings.extras, 0, 1);
     g_settings.jpBlood = Clamp(g_settings.jpBlood, 0, 1);
+    g_settings.bosses = Clamp(g_settings.bosses, 0, 1);
+    g_settings.costumes = Clamp(g_settings.costumes, 0, 1);
+    g_settings.arenas = Clamp(g_settings.arenas, 0, 1);
+    g_settings.fastLoading = Clamp(g_settings.fastLoading, 0, 1);
+    g_settings.customPortraits = Clamp(g_settings.customPortraits, 0, 1);
     g_settings.crtCurvature = Clamp(g_settings.crtCurvature, 0, 1);
     g_settings.charSelectLayout = Clamp(g_settings.charSelectLayout, 0, SETTINGS_CHAR_SELECT_LAYOUT_COUNT - 1);
     g_settings.jukeboxEnabled = Clamp(g_settings.jukeboxEnabled, 0, 1);
     g_settings.jukeboxVolume = Clamp(g_settings.jukeboxVolume, 0, 100);
     g_settings.jukeboxShuffle = Clamp(g_settings.jukeboxShuffle, 0, 1);
     g_charSelectLayout = g_settings.charSelectLayout;
+    g_customPortraits = g_settings.customPortraits;
 }
 
 void SettingsSave(void)

@@ -38,11 +38,16 @@ typedef struct Settings {
     int fixBugs;    /* the original game's bugs fixed */
     int extras;     /* what the disc holds that play never reached */
     int jpBlood;    /* the Japanese release's semi-transparent amber blood */
+    int bosses;     /* Katze and the bosses on VS's character select */
+    int costumes;   /* square on the character select changes the costume */
+    int arenas;     /* the second page of arenas in VS */
+    int fastLoading; /* the disc's files read at once */
     /* How the picture is shown (the hardware renderers'): see SETTINGS_DOWNSAMPLES and SETTINGS_CRTS. */
     int downsample; /* 0 as drawn, 1 smoothed to the window (supersampled), 2 the console's resolution */
     int crt;        /* 0 none, 1 scanlines, 2 aperture grille, 3 shadow mask */
     int crtCurvature; /* the CRT's glass curved */
-    int charSelectLayout; /* Character Select Layouts mod mode: 0, 1 or 2 (see below) */
+    int charSelectLayout; /* the character select with the bosses: SETTINGS_CHAR_SELECT_LAYOUT_1 or _2 */
+    int customPortraits;  /* an art pack's portraits on the character select */
     /* The host jukebox (jukebox.c): custom MP3 playlists from music/ beside the executable. */
     int jukeboxEnabled;
     int jukeboxVolume; /* percent, layered under the master volume */
@@ -66,7 +71,6 @@ extern const char *const SETTINGS_RENDERERS[SETTINGS_RENDERER_COUNT]; /* "auto",
 #define SETTINGS_CHAR_SELECT_LAYOUT_COUNT 2
 #define SETTINGS_CHAR_SELECT_LAYOUT_1 0 /* smaller boss icons (baseline) */
 #define SETTINGS_CHAR_SELECT_LAYOUT_2 1 /* shrunk icons for all + camera pullback */
-#define SETTINGS_CHAR_SELECT_LAYOUT_3 2 /* quick select */
 extern const char *const SETTINGS_CHAR_SELECT_LAYOUTS[SETTINGS_CHAR_SELECT_LAYOUT_COUNT]; /* "mode1", "mode2" */
 
 extern Settings g_settings;

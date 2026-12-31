@@ -8,6 +8,10 @@ small packets a second per match, or the match's input packets when relaying (ab
 For King of the Hill it also keeps each match's inputs (4 bytes a field, about 15 kB a minute) and hands them
 to the players waiting in line, who watch the fight by running it themselves.
 
+Players can only meet on the same version of the game: quick play and the public hill pair by it, and a room or a
+private hill tells a player on another version why it turns them away. Versions before 0.1.18 don't say which they
+are and meet each other, as before.
+
 Python 3.8 or later, standard library only. One UDP port, 7777 unless `PORT` says otherwise.
 
 ## Deploying on fly.io

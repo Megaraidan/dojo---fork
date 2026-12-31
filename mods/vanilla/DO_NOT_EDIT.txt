@@ -1,6 +1,0 @@
-These are the ORIGINAL, untouched game source files for the ones mods change.
-The launcher copies them into decomp/ before applying mods, and restores from them
-when mods are turned off. Do not edit, move, or delete anything in this folder -
-if a file here is damaged, just delete that file and the launcher will complain
-instead of silently using a wrong copy. To fix it, re-copy the file from a fresh
-game source (for example a new download of Dojo) at the same path.

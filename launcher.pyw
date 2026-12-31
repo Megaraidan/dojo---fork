@@ -55,7 +55,7 @@ DECOMP_DIR = str(PATHS.decomp)
 
 # The decompilation, with Dojo's changes, this version is built from: a branch of a fork of the decompilation,
 # fetched at this exact commit.
-DECOMP_COMMIT = "e74f718d2d959eff146f34e21bed901f14f2939e"
+DECOMP_COMMIT = "a747109f1e8b23b5278187e01367cf0dbb2a3e9b"
 DECOMP_URL = "https://github.com/tisquantum/bushido/archive/%s.zip" % DECOMP_COMMIT
 DECOMP_STAMP = ".dojo-decomp"
 BUILD_DIR = str(PATHS.build)
@@ -287,7 +287,9 @@ DEFAULTS = {
     "analog_stick": 0, "p2p_port": 7778, "watch_hill": 1, "offline": 0, "stick_deadzone": 50, "rumble": 100,
     "dualsense_haptics": 1, "keyboard_player": 1, "online_delay": -1, "quick_ping_limit": 0,
     "online_first_to": 0, "fix_original_bugs": 0, "extras": 0, "japanese_blood": 0,
-    "downsample": "off", "crt": "off", "crt_curvature": 0, "char_select_layout": "mode1",
+    "downsample": "off", "crt": "off", "crt_curvature": 0,
+    "bosses_select": 0, "char_select_layout": "mode1", "other_costumes": 0, "more_arenas": 0, "faster_loading": 0,
+    "custom_portraits": 0,
     "jukebox_enabled": 0, "jukebox_volume": 80, "jukebox_shuffle": 0,
 }
 
@@ -981,7 +983,7 @@ def _artifact_protected(root, path):
     if not parts: return "root"
     if rel_low == "dojo.exe": return "launcher"
     if name in ("launcher.pyw", "launcher.json"): return "source / config"
-    if name in ("decomp", "mods", "saves", "src", "sdk", "tools", "shaders", "server") and parts[0] == name:
+    if name in ("decomp", "saves", "src", "sdk", "tools", "shaders", "server") and parts[0] == name:
         return "source / content"
     if "saves" in parts: return "saves"
     if name.endswith(".ini") or name in (".dojo-decomp", "recomp_launcher.json", "recomplauncher.json"):
@@ -1154,503 +1156,6 @@ def headless_disc(path):
     return disc
 
 
-# --- Mods: apply .patch/.diff files from <PORT_DIR>/mods/<ModName>/ onto DECOMP_DIR ---------------------
-
-MODS_DIR = os.path.join(PORT_DIR, "mods")
-VANILLA_DIR = os.path.join(MODS_DIR, "vanilla")  # untouched originals the mods reset from; not itself a mod
-VANILLA_MANIFEST = os.path.join(VANILLA_DIR, "manifest.json")
-# No scratch backup store: mods/vanilla is the permanent originals (see VANILLA_DIR).
-
-STATUS_NOT_INSTALLED = "Not Installed"
-STATUS_PENDING_INSTALL = "Pending Install"
-STATUS_ENABLED_INSTALLED = "Enabled / Installed"
-STATUS_NEEDS_REMOD = "Needs Re-mod"
-
-FORBIDDEN_TARGETS = (".cue", ".bin", ".iso", ".chd", ".ini")
-SOURCE_GUARD_PREFIX = "saves"
-
-
-def list_mods():
-    """[(name, [patch files])] for each mods/<name>/ containing .patch or .diff. Never touches disc/saves."""
-    out = []
-    try:
-        entries = sorted(os.listdir(MODS_DIR))
-    except OSError:
-        return out
-    for name in entries:
-        if name.lower() == "vanilla":
-            continue  # mods/vanilla holds the untouched originals (no patches, by design); never list it as a mod
-        folder = os.path.join(MODS_DIR, name)
-        if not os.path.isdir(folder):
-            continue
-        patches = []
-        try:
-            patch_entries = sorted(os.listdir(folder))
-        except OSError:
-            continue
-        for fn in patch_entries:
-            low = fn.lower()
-            if low.endswith(".patch") or low.endswith(".diff"):
-                patches.append(os.path.join(folder, fn))
-        if patches:
-            out.append((name, patches))
-    return out
-
-
-def enabled_mods():
-    return list(read_config().get("enabled_mods", []) or [])
-
-
-def set_enabled_mods(names):
-    write_config(enabled_mods=list(names))
-
-
-def applied_mods():
-    return list(read_config().get("applied_mods", []) or [])
-
-
-def set_applied_mods(names):
-    write_config(applied_mods=list(names))
-
-
-def mod_status(name, enabled=None, applied=None):
-    enabled_set = set(enabled_mods() if enabled is None else enabled)
-    applied_set = set(applied_mods() if applied is None else applied)
-    if name in applied_set:
-        if name in enabled_set:
-            return STATUS_ENABLED_INSTALLED
-        return STATUS_NEEDS_REMOD
-    if name in enabled_set:
-        return STATUS_PENDING_INSTALL
-    return STATUS_NOT_INSTALLED
-
-
-def _norm_target(raw, decomp):
-    """Resolve a diff header path to a file inside decomp. Returns None if it escapes or is forbidden."""
-    p = raw.strip().strip('"').replace("\\", "/")
-    if p.startswith("a/") or p.startswith("b/"):
-        p = p[2:]
-    for prefix in ("decomp/", "./"):
-        if p.startswith(prefix):
-            p = p[len(prefix):]
-    if p in ("/dev/null", "") or p.endswith("/"):
-        return None
-    lower = p.lower()
-    parts = [part.lower() for part in p.split("/") if part not in ("", ".")]
-    if lower.endswith(FORBIDDEN_TARGETS):
-        return None
-    if any(part == SOURCE_GUARD_PREFIX for part in parts):
-        return None
-    if os.path.isabs(raw.strip()) or re.match(r"^[a-zA-Z]:", p):
-        return None
-    full = os.path.normpath(os.path.join(decomp, p))
-    root = os.path.normpath(decomp)
-    try:
-        inside = os.path.commonpath([os.path.normcase(os.path.abspath(full)),
-                                     os.path.normcase(os.path.abspath(root))]) == os.path.normcase(os.path.abspath(root))
-    except ValueError:
-        inside = False
-    if not inside or os.path.normcase(os.path.abspath(full)) == os.path.normcase(os.path.abspath(root)):
-        return None
-    return full
-
-
-def _find_sequence(haystack, needle, near=0):
-    """First exact sequence match, preferring the match closest to `near`; -1 when absent."""
-    if not needle:
-        return -1
-    n = len(needle)
-    matches = [i for i in range(0, len(haystack) - n + 1) if haystack[i:i + n] == needle]
-    if not matches:
-        return -1
-    return min(matches, key=lambda i: (abs(i - near), i))
-
-
-def _sequence_present(haystack, needle):
-    return bool(needle) and _find_sequence(haystack, needle, 0) >= 0
-
-
-def _shared_prefix(old, new):
-    count = 0
-    for a, b in zip(old, new):
-        if a != b:
-            break
-        count += 1
-    return count
-
-
-def _shared_suffix(old, new):
-    count = 0
-    limit = min(len(old), len(new)) - _shared_prefix(old, new)
-    while count < limit and old[len(old) - 1 - count] == new[len(new) - 1 - count]:
-        count += 1
-    return count
-
-
-def _find_trimmed(out, old, new, near):
-    """Find a hunk with cleanly removable leading/trailing shared context; return (at, consume, replacement)."""
-    if not old or not new:
-        return None
-    lead_limit = _shared_prefix(old, new)
-    suffix_limit = _shared_suffix(old, new)
-    combinations = []
-    for lead in range(0, lead_limit + 1):
-        for trail in range(0, suffix_limit + 1):
-            if lead == 0 and trail == 0:
-                continue
-            old_end = len(old) - trail if trail else len(old)
-            new_end = len(new) - trail if trail else len(new)
-            if old_end < lead or new_end < lead:
-                continue
-            old_core = old[lead:old_end]
-            new_core = new[lead:new_end]
-            if old_core == old and new_core == new:
-                continue
-            prefix = old[:lead]
-            suffix = old[len(old) - trail:] if trail else []
-            if not old_core:
-                pattern = prefix + suffix
-                if not pattern:
-                    continue
-                found = _find_sequence(out, pattern, near + lead)
-                if found < 0:
-                    continue
-                at = found + lead
-                if _sequence_present(out, new):
-                    continue
-                combinations.append((lead + trail, at, 0, new_core, lead + trail))
-                continue
-            found = _find_sequence(out, old_core, near + lead)
-            if found < 0:
-                continue
-            combinations.append((lead + trail, found, len(old_core), new_core, lead + trail))
-    if not combinations:
-        return None
-    # Prefer matching with as much original context as possible; then prefer the closest location.
-    combinations.sort(key=lambda item: (-item[0], abs(item[1] - near), item[1]))
-    _trimmed, at, consume, replacement, _order = combinations[0]
-    return at, consume, replacement
-
-
-def _apply_hunks(lines, hunks):
-    """Apply unified-diff hunks with context matching independent of @@ line numbers.
-
-    Exact matches are preferred, then already-applied hunks, then hunks with cleanly trimmed
-    leading/trailing context. Searches the whole file, recalculates offsets, and fails only when
-    the hunk's required lines are no longer present. Pure insertions are placed at their anchor.
-    Returns (ok, new_lines, message).
-    """
-    out = list(lines)
-    offset = 0
-    for h in hunks:
-        old = list(h.get("old") or [])
-        new = list(h.get("new") or [])
-        old_start = int(h.get("old_start", 1) or 1)
-        requested = max(0, old_start - 1 + offset)
-        if old == new:
-            continue
-        if _sequence_present(out, new):
-            continue
-        if not old:
-            if not new:
-                continue
-            at = min(len(out), max(0, old_start - 1 + offset))
-            # If an insertion's `new` already exists anywhere, _sequence_present skipped it above.
-            out[at:at] = new
-            offset += len(new)
-            continue
-        found = _find_sequence(out, old, requested)
-        if found >= 0:
-            out[found:found + len(old)] = new
-            offset += len(new) - len(old)
-            continue
-        # A hunk may already have some inserted lines or have a shifted start. Check `new`
-        # (with shared leading/trailing context removed) before declaring the required C logic gone.
-        trimmed = _find_trimmed(out, old, new, requested)
-        if trimmed is not None:
-            at, consume, replacement = trimmed
-            out[at:at + consume] = replacement
-            offset += len(replacement) - consume
-            continue
-        # If only `new`'s core was inserted while shared context differs, accept an already-applied core.
-        shared_prefix = _shared_prefix(old, new)
-        shared_suffix = _shared_suffix(old, new)
-        new_end = len(new) - shared_suffix if shared_suffix else len(new)
-        new_core = new[shared_prefix:new_end]
-        if new_core and _sequence_present(out, new_core):
-            continue
-        return False, out, "hunk @@ -%d,%d +%d,%d @@ did not match; required C logic was removed or rewritten" % (
-            h.get("old_start", 0), h.get("old_count", len(old)),
-            h.get("new_start", 0), h.get("new_count", len(new)))
-    return True, out, ""
-
-
-def _parse_unified_diff(text):
-    """Yield (target, hunks). Minimal unified-diff parser (no git needed)."""
-    lines = text.splitlines()
-    i = 0
-    n = len(lines)
-    target = None
-    hunks = []
-    current = None
-    while i < n:
-        line = lines[i]
-        if line.startswith("--- "):
-            if current is not None:
-                hunks.append(current)
-                current = None
-            if target is not None:
-                yield target, hunks
-                hunks = []
-            target = None
-            i += 1
-            continue
-        if line.startswith("+++ "):
-            raw = line[4:].strip()
-            if raw != "/dev/null":
-                target = raw
-            i += 1
-            continue
-        if line.startswith("@@"):
-            m = re.match(r"@@\s*-(\d+)(?:,(\d+))?\s*\+(\d+)(?:,(\d+))?\s*@@", line)
-            if current is not None:
-                hunks.append(current)
-            if m:
-                current = {
-                    "old_start": int(m.group(1)),
-                    "old_count": int(m.group(2) or "1"),
-                    "new_start": int(m.group(3)),
-                    "new_count": int(m.group(4) or "1"),
-                    "old": [], "new": [], "old_tags": [], "new_tags": [],
-                }
-            else:
-                current = None
-            i += 1
-            continue
-        if current is not None and (line.startswith(" ") or line.startswith("-") or line.startswith("+")):
-            tag = line[0]
-            payload = line[1:]
-            if tag == " ":
-                current["old"].append(payload)
-                current["new"].append(payload)
-                current["old_tags"].append(" ")
-                current["new_tags"].append(" ")
-            elif tag == "-":
-                current["old"].append(payload)
-                current["old_tags"].append("-")
-            else:
-                current["new"].append(payload)
-                current["new_tags"].append("+")
-            i += 1
-            continue
-        if line.startswith("\\ No newline at end of file"):
-            i += 1
-            continue
-        i += 1
-    if current is not None:
-        hunks.append(current)
-    if target is not None:
-        yield target, hunks
-
-
-def _repair_literal_newline_corruption(decomp, log=None):
-    """Recover source written by an older patch applier that emitted literal `\\n` text.
-
-    Only source files with no real line breaks and containing the two-character
-    sequence `\\n` are rewritten; no other source content is changed.
-    """
-    repaired = []
-    source_exts = (".c", ".h", ".s")
-    try:
-        root = os.path.abspath(decomp)
-        for root_dir, _dirs, files in os.walk(root):
-            for fn in files:
-                if not fn.lower().endswith(source_exts):
-                    continue
-                target = os.path.join(root_dir, fn)
-                try:
-                    with open(target, encoding="utf-8", errors="replace") as f:
-                        text = f.read()
-                except OSError:
-                    continue
-                if "\n" in text or "\r" in text or "\\n" not in text:
-                    continue
-                try:
-                    with open(target, "w", encoding="utf-8") as f:
-                        f.write(text.replace("\\n", "\n"))
-                    repaired.append(os.path.relpath(target, root))
-                except OSError as e:
-                    if log:
-                        log("repair failed %s: %s" % (os.path.relpath(target, root), e))
-    except OSError:
-        pass
-    return repaired
-
-
-def vanilla_files():
-    """The files mods/vanilla has the originals of."""
-    try:
-        with open(VANILLA_MANIFEST, encoding="utf-8") as f:
-            return set(json.load(f))
-    except (OSError, ValueError):
-        return set()
-
-
-def restore_clean(decomp, log=None):
-    """Restore the mod-touched source files from mods/vanilla (the untouched
-    originals, hash-checked against its manifest) so mods can be re-applied
-    from a clean baseline. Source only; mods/vanilla itself is never written."""
-    if decomp_commit(decomp) != DECOMP_COMMIT:
-        # Somebody's own checkout, or another version: writing the originals over it would lose their work.
-        if log:
-            log("%s isn't the source this launcher downloaded, so mods leave it alone." % decomp)
-        return []
-    restored = _repair_literal_newline_corruption(decomp, log)
-    decomp = os.path.abspath(decomp)
-    try:
-        with open(VANILLA_MANIFEST, encoding="utf-8") as f:
-            hashes = json.load(f)
-    except (OSError, ValueError) as e:
-        if log:
-            log("vanilla manifest unreadable (%s); cannot restore clean source" % e)
-        return restored
-    for rel, want in hashes.items():
-        src = os.path.join(VANILLA_DIR, rel.replace("/", os.sep))
-        dst = os.path.join(decomp, rel.replace("/", os.sep))
-        try:
-            with open(src, "rb") as f:
-                original = f.read().replace(b"\r\n", b"\n")   # (git on Windows may have checked it out with CRLF)
-            if hashlib.sha256(original).hexdigest() != want:
-                if log:
-                    log("vanilla original mismatch (edited?): %s" % rel)
-                continue
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(dst, "wb") as f:   # newer than any patched output, so it's compiled again
-                f.write(original)
-            restored.append(rel)
-        except OSError as e:
-            if log:
-                log("restore failed %s: %s" % (rel, e))
-    return restored
-
-
-def _failed(messages, log, msg):
-    messages.append(msg)
-    return messages
-
-
-def apply_enabled_mods(decomp, log=None):
-    """Restore pristine, then apply currently-enabled patches. Returns (ok, messages).
-
-    A failed hunk restores the clean baseline instead of leaving a half-patched tree.
-    Disc images, saves, ini files and paths outside decomp are never touched.
-    """
-    decomp = os.path.abspath(decomp)
-    msgs = []
-    if decomp_commit(decomp) != DECOMP_COMMIT:
-        msg = "Mods need the source this launcher downloads (Game tab), not %s." % decomp
-        if log:
-            log(msg)
-        return False, [msg]
-    restored = restore_clean(decomp, log)
-    missing = sorted(vanilla_files() - set(restored))
-    if missing or not restored:
-        msg = "The clean source couldn't be put back (%s); no mods were applied." % (", ".join(missing) or "no originals")
-        if log:
-            log(msg)
-        return False, [msg]
-    if restored:
-        msgs.append("restored %d file(s) to clean baseline" % len(restored))
-    enabled = sorted(set(enabled_mods()))
-    enabled_set = set(enabled)
-    mods = dict(list_mods())
-    failed = False
-    for name in enabled:
-        # Bosses Select includes the complete Katze Select baseline; don't replay a
-        # narrower Katze diff over its larger, already-satisfied replacement.
-        if name == "Katze Select" and "Bosses Select" in enabled_set:
-            msgs.append("Katze Select: already included in Bosses Select")
-            continue
-        patches = list(mods.get(name, []))
-        if not patches:
-            msgs.append("%s: no .patch or .diff files found (not applied)" % name)
-            failed = True
-            continue
-        # Cleanly compose this mod with the larger patches. The conditional streams
-        # contain exactly the remaining hunks for an already-applied baseline.
-        if name == "Opposite Costume Toggle":
-            mod_folder = os.path.dirname(patches[0])
-            variant = None
-            if "Bosses Select" in enabled_set:
-                variant = "opposite_costume_bosses.txt"
-            elif "Katze Select" in enabled_set:
-                variant = "opposite_costume_katze.txt"
-            if variant:
-                variant_path = os.path.join(mod_folder, variant)
-                if os.path.isfile(variant_path):
-                    patches = [variant_path]
-        if name == "Character Select Layouts" and "Bosses Select" in enabled_set:
-            variant_path = os.path.join(os.path.dirname(patches[0]), "char_select_layouts_bosses.txt")
-            if os.path.isfile(variant_path):
-                patches = [variant_path]
-        for patch_path in patches:
-            try:
-                with open(patch_path, encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-            except OSError as e:
-                msgs.append("%s: cannot read %s: %s" % (name, patch_path, e))
-                failed = True
-                continue
-            for raw_target, hunks in _parse_unified_diff(text):
-                target = _norm_target(raw_target, decomp)
-                if target is None:
-                    msgs.append("%s: skipped forbidden or unsafe target %r" % (name, raw_target))
-                    continue
-                rel = os.path.relpath(target, decomp)
-                try:
-                    if os.path.isfile(target):
-                        existing = Path(target).read_text(encoding="utf-8", errors="replace").splitlines()
-                    else:
-                        existing = []
-                except OSError as e:
-                    msgs.append("%s: cannot read %s: %s" % (name, rel, e))
-                    failed = True
-                    continue
-                ok, new_lines, why = _apply_hunks(existing, hunks)
-                if not ok:
-                    msgs.append("%s: %s: %s" % (name, rel, why))
-                    failed = True
-                    continue
-                try:
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    with open(target, "w", encoding="utf-8") as f:
-                        f.write("\n".join(new_lines) + ("\n" if new_lines else ""))
-                    msgs.append("%s: patched %s" % (name, rel))
-                except OSError as e:
-                    msgs.append("%s: cannot write %s: %s" % (name, rel, e))
-                    failed = True
-    if failed:
-        msgs.append("mods: restoring clean baseline; no half-patched files were left")
-        restore_clean(decomp, log)
-    if log:
-        for m in msgs:
-            log(m)
-    return (not failed), msgs
-
-
-def apply_mods_to_decomp(decomp, log=None):
-    """Restore clean source, apply enabled mods, and persist exactly which mods were applied."""
-    enabled = sorted(set(enabled_mods()))
-    ok, _messages = apply_enabled_mods(decomp, log)
-    if ok:
-        set_applied_mods(enabled)
-        write_config(built_version="")   # a source change needs a rebuild
-    else:
-        set_applied_mods([])
-        write_config(built_version="")
-    return ok
-
-
 def _process_start_diagnostic(error, command, env):
     """Concrete diagnostics for a process that could not start, without hiding the missing file."""
     env = env or {}
@@ -1692,10 +1197,8 @@ def prepare(path):
     if disc is None:
         return 1
     config = read_config()
-    enabled = sorted(set(enabled_mods()))
-    applied = sorted(set(applied_mods()))
     select_build(disc, "Release", PATHS.decomp_path(config.get("decomp")))
-    if build_ready() and (PATHS.appimage or config.get("built_version") == DOJO_VERSION) and enabled == applied:
+    if build_ready() and (PATHS.appimage or config.get("built_version") == DOJO_VERSION):
         mark_built()
         print("progress 1 Already built")
         return 0
@@ -1719,15 +1222,6 @@ def prepare(path):
         print("This system can't run the game yet: %s" % e)
         return 1
     write_config(built_version="", disc=os.path.abspath(path))   # until it has finished, it isn't built
-    # Headless `--prepare` keeps its one-command compatibility: re-mod then build. The GUI's
-    # Build button never calls this; it requires an explicit Mod first.
-    if enabled or applied:
-        def _mlog(msg):
-            print("mods: " + msg, flush=True)
-        ok = apply_mods_to_decomp(decomp, _mlog)
-        if not ok:
-            print("mods: a patch hunk failed; see messages above. Restoring clean baseline.")
-            return 1
     unmark_built()
     env = build_env()
     print("progress 0.02 Setting up the build")
@@ -1876,9 +1370,6 @@ class Launcher:
         self.build_settings_tab()
         self.build_jukebox_tab()
         self.build_build_tab()
-        self.mods_tab = None
-        if list_mods():   # (the Linux packages leave them out: their source folder is fixed)
-            self.build_mods_tab()
         self.build_controls_tab()
 
         def _tab_wheel(event):
@@ -1912,9 +1403,6 @@ class Launcher:
         self.play_button.pack(side="right")
         self.build_button = ttk.Button(bar, text="Build", command=self.build)
         self.build_button.pack(side="right", padx=8)
-        self.mod_button = ttk.Button(bar, text="Mod", command=self.apply_mods)
-        if self.mods_tab is not None:
-            self.mod_button.pack(side="right", padx=8)   # directly left of Build; order is [Mod] [Build] [Play]
         self.tabs.pack(fill="both", expand=True, padx=12, pady=(8, 6))
 
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -2103,15 +1591,15 @@ class Launcher:
         if hasattr(self, "play_button"):
             self.update_buttons()
 
-    def download_decomp(self, then_play=False, dest=None, reset=False):
+    def download_decomp(self, then_play=False):
         if self.busy:
             return
         self.download_then_play = then_play
-        dest = os.path.abspath(dest or DECOMP_DIR)
+        dest = os.path.abspath(DECOMP_DIR)
         if PATHS.appimage:
             self.status.configure(text="The pinned game source is bundled with this AppImage.")
             return
-        if not reset and os.path.isdir(dest) and os.listdir(dest) and decomp_commit(dest) is None:
+        if os.path.isdir(dest) and os.listdir(dest) and decomp_commit(dest) is None:
             messagebox.showwarning("Dojo", "%s holds files the launcher didn't download; move them away first."
                                    % dest)
             return
@@ -2140,8 +1628,6 @@ class Launcher:
                 shutil.rmtree(dest, ignore_errors=True)
                 os.replace(fresh, dest)
                 _touch_source_tree(dest)
-                if reset or enabled_mods() or applied_mods():
-                    apply_mods_to_decomp(dest, lambda m: self.events.put(("mods-log", m)))
                 self.events.put(("download-done", None))
             except Exception as e:   # network, disk or a bad archive: all reported the same way
                 self.events.put(("download-done", str(e)))
@@ -2247,13 +1733,18 @@ class Launcher:
               ["off", "scanlines", "aperture", "mask"])
         check(10, 0, "Curved CRT glass", "crt_curvature")
 
-        section(12, 0, "Game (online: each only when both players have it on)")
+        section(12, 0, "Rules and mods (off is the original game)")
         check(13, 0, "Fix the original game's bugs", "fix_original_bugs")
         check(14, 0, "Extras: the hidden Stage 18 in VS, a two-player Continue screen", "extras")
         check(15, 0, "Amber blood, as in the Japanese release", "japanese_blood")
-        combo(16, 0, "Character select layout (VS only)", "char_select_layout",
-              ["Mode 1: smaller boss icons", "Mode 2: shrunk icons + camera pullback"],
-              ["mode1", "mode2"])
+        check(16, 0, "Play as the bosses: Katze and five more in VS", "bosses_select")
+        combo(17, 0, "Select screen with the bosses", "char_select_layout",
+              ["Small icons for the bosses", "All twelve icons smaller"], ["mode1", "mode2"])
+        check(18, 0, "Other costumes: Square on the character select", "other_costumes")
+        check(19, 0, "More arenas: a second page in VS", "more_arenas")
+        check(20, 0, "Faster loading", "faster_loading")
+        check(21, 0, "Custom portraits, from an art pack", "custom_portraits")
+        ttk.Button(tab, text="Open art folder", command=self.open_art_folder).grid(row=22, column=0, sticky="w", pady=3)
 
         section(0, 2, "Sound and controls")
         ttk.Label(tab, text="Volume").grid(row=1, column=2, sticky="w", padx=(0, 8))
@@ -2287,11 +1778,12 @@ class Launcher:
               [0, 1, 2, 3, 5])
 
         ttk.Label(tab, text="These are saved to dojo.ini beside the game. The in-game options menu (F1) "
-                  "changes the same settings. Note: Bosses Select content (Mods tab) only appears while "
-                   "\"Extras\" above is on (F1 > Options > Extras).", style="Sub.TLabel", wraplength=640).grid(
-            row=17, column=0, columnspan=4, sticky="w", pady=(18, 0))
+                  "changes the same settings. Online, in private matches and King of the Hill, a rule or mod is on "
+                  "when both players have it on (custom portraits and the select screen are each player's own). "
+                  "Quick play is always the original game.", style="Sub.TLabel", wraplength=640).grid(
+            row=23, column=0, columnspan=4, sticky="w", pady=(18, 0))
         ttk.Button(tab, text="Reset to defaults", command=self.reset_settings).grid(
-            row=18, column=0, sticky="w", pady=(8, 0))
+            row=24, column=0, sticky="w", pady=(8, 0))
 
     def build_server_row(self, tab, row, col, value):
         """The matchmaking server: the official one, locked, unless the player confirms they want another."""
@@ -2884,18 +2376,18 @@ class Launcher:
             self.status.configure(text="No game log yet: it's written while the game runs.")
 
     def delete_build(self):
-        """Remove generated build outputs only; leave source, mods, saves, settings and discs intact."""
+        """Remove generated build outputs only; leave source, saves, settings and discs intact."""
         if self.busy or self.game_running():
-            self._mod_log("Delete Build: can't delete while work or a game is running.")
+            self._log_line("Delete Build: can't delete while work or a game is running.")
             return
         root = os.path.abspath(PORT_DIR); build_dir = os.path.abspath(BUILD_DIR)
         stats = {"removed": [], "preserved": [], "failed": []}
-        self._mod_log("Delete Build: removing compiled outputs inside %s (no build will start)." % root)
+        self._log_line("Delete Build: removing compiled outputs inside %s (no build will start)." % root)
         try:
             if os.path.commonpath([os.path.normcase(root), os.path.normcase(build_dir)]) != os.path.normcase(root):
                 raise ValueError("build directory is outside %s" % root)
         except (ValueError, OSError) as e:
-            self._mod_log("Delete Build: unsafe build directory %s: %s" % (build_dir, e)); return
+            self._log_line("Delete Build: unsafe build directory %s: %s" % (build_dir, e)); return
 
         # CMake, Ninja, generated shaders, libraries, executables and object files live under build/.
         # Clear its generated contents individually so build/dojo.ini (and any disc/save/config) is preserved.
@@ -2907,15 +2399,13 @@ class Launcher:
             for name in names:
                 _remove_build_artifact(root, os.path.join(build_dir, name), stats)
         else:
-            self._mod_log("Delete Build: no build directory at %s." % build_dir)
+            self._log_line("Delete Build: no build directory at %s." % build_dir)
 
         # Python caches and staged packaged builds inside this target, when present.
         for path in (os.path.join(root, "__pycache__"), os.path.join(root, "dist"),
                      os.path.join(root, "Dojo.dist"), os.path.join(root, "Dojo.build")):
             _remove_build_artifact(root, path, stats)
 
-        # `apply_mods_to_decomp` / `redecomp_clean` source edits are unrelated to compiled-output deletion.
-        # Only clear build status, not which source mods are currently applied.
         changes = {"built_version": ""}; self.config["built_version"] = ""
         for key in ("build_status", "build_state", "build_result", "build_ok", "build_complete", "build_done", "last_build"):
             if key not in self.config: continue
@@ -2932,73 +2422,27 @@ class Launcher:
             stats["failed"].append("launcher.json build status: %s" % e)
 
         removed = list(stats["removed"]); failed = list(stats["failed"]); preserved = list(stats["preserved"])
-        self._mod_log("Delete Build: removed %d generated item(s); preserved saves, decomp, mods, source, "
+        self._log_line("Delete Build: removed %d generated item(s); preserved saves, decomp, source, "
                       "launcher.pyw, config (including build/dojo.ini), and disc images." % len(removed))
         for rel in removed[:40]:
-            self._mod_log("Delete Build removed: %s" % rel)
+            self._log_line("Delete Build removed: %s" % rel)
         if len(removed) > 40:
-            self._mod_log("Delete Build: %d additional generated item(s) removed." % (len(removed) - 40))
+            self._log_line("Delete Build: %d additional generated item(s) removed." % (len(removed) - 40))
         key_preserved = [x for x in preserved if ("dojo.ini" in x.lower() or "saves" in x.lower() or
-                                                   x.lower().startswith("decomp") or x.lower().startswith("mods"))]
+                                                   x.lower().startswith("decomp"))]
         for rel in key_preserved[:20]:
-            self._mod_log("Delete Build preserved: %s" % rel)
+            self._log_line("Delete Build preserved: %s" % rel)
         if failed:
-            self._mod_log("Delete Build: %d removal error(s):" % len(failed))
-            for msg in failed: self._mod_log("Delete Build error: %s" % msg)
+            self._log_line("Delete Build: %d removal error(s):" % len(failed))
+            for msg in failed: self._log_line("Delete Build error: %s" % msg)
         else:
-            self._mod_log("Delete Build: clean. Clearing built_version; press Build (or Mod + Build if needed); "
+            self._log_line("Delete Build: clean. Clearing built_version; press Build; "
                           "nothing was rebuilt.")
         if hasattr(self, "status"):
             self.status.configure(text="Build outputs deleted. Build/dojo.ini, saves, source and discs kept; "
                                        "press Build to rebuild." if not failed else
                                        "Some build outputs couldn't be removed; see log.")
         self.update_buttons()
-
-    def apply_mods(self):
-        """Restore clean source, apply every enabled mod, and remember what is installed."""
-        if self.busy or self.game_running():
-            return
-        problems = []
-        if not self.decomp_ok():
-            problems.append("Choose the decompilation folder (Game tab).")
-        if problems:
-            messagebox.showwarning("Dojo", "Can't mod yet:\n\n" + "\n".join(problems))
-            return
-        decomp = self.decomp_var.get().strip().strip('"') or DECOMP_DIR
-        self.busy = "mod"
-        self.update_buttons()
-        self.tabs.select(self.mods_tab)
-        try:
-            ok = apply_mods_to_decomp(decomp, self._mod_log)
-            if ok:
-                self._mod_log("mods: restore-clean + apply enabled mods completed; press Build.")
-            else:
-                self._mod_log("mods: a patch hunk failed; clean baseline restored; see above.")
-            if hasattr(self, "refresh_mods"):
-                self.refresh_mods()
-        finally:
-            self.busy = None
-            self.update_buttons()
-
-    def redecomp_clean(self):
-        """Re-download pristine decomp/, restore any tracked edits, then reapply enabled mods.
-
-        Unlike Build, this replaces the source tree rather than merely compiling it. With no
-        enabled mods it produces pure vanilla; with enabled mods it reproduces vanilla + those.
-        """
-        if self.busy:
-            return
-        decomp = self.decomp_var.get().strip().strip('"') or DECOMP_DIR
-        try:
-            restore_clean(decomp, self._mod_log)
-        except Exception as e:
-            self._mod_log("restore before re-download failed: %s" % e)
-        decomp = os.path.abspath(decomp)
-        set_applied_mods([])
-        write_config(applied_mods=[], built_version="")
-        self._mod_log("re-downloading clean %s source; enabled mods will be reapplied" % DOJO_VERSION)
-        # Replace the complete source tree at `decomp`, then reapply exactly the currently enabled mods.
-        self.download_decomp(dest=decomp, reset=True)
 
     def build(self, then_play=False):
         if self.busy or self.game_running():
@@ -3022,17 +2466,6 @@ class Launcher:
         self.log.configure(state="disabled")
 
         decomp = self.decomp_var.get().strip().strip('"') or DECOMP_DIR
-        enabled = sorted(set(enabled_mods()))
-        applied = sorted(set(applied_mods()))
-        if enabled != applied:
-            self._mod_log("mods: applied_mods differs from enabled_mods; restoring clean source + reapplying enabled mods")
-            if not apply_mods_to_decomp(decomp, self._mod_log):
-                self.events.put(("build-done", (False,
-                                               "Mods failed; clean baseline restored; build aborted. "
-                                               "Check the mod log and press Mod + Build to retry.",
-                                               then_play)))
-                return
-
         configure = cmake_configure(self.build_type.get(), decomp, self.disc_bin())
         self.run_steps([configure, [CMAKE, "--build", BUILD_DIR]], "Built.", then_play=then_play, game_build=True)
 
@@ -3054,7 +2487,7 @@ class Launcher:
                                              creationflags=NO_WINDOW)
                 except FileNotFoundError as e:
                     details = _process_start_diagnostic(e, step, env)
-                    self._mod_log(details)
+                    self._log_line(details)
                     self.events.put(("build-done", (False, details, then_play)))
                     return
                 except OSError as e:
@@ -3075,39 +2508,8 @@ class Launcher:
     # The launcher sees the gamepads itself (Gamepads); a game built by this version also tests rumble the game's
     # way (dojo.exe --test-rumble, which knows a DualSense's haptics).
 
-    def build_mods_tab(self):
-        tab = ttk.Frame(self.tabs, style="Ink.TFrame", padding=14)
-        self.tabs.add(tab, text="  Mods  ")
-        self.mods_tab = tab  # selected by widget after add(), never by hardcoded tab index
-        ttk.Label(tab, text="Choose mods, then press Mod before Build. Mods apply .patch / .diff files from "
-                            "mods/<ModName>/ to the decompiled source.", style="Ink.TLabel",
-                  wraplength=650).pack(anchor="w", pady=(0, 8))
-        ttk.Label(tab, text="Toggles are saved immediately but never change installed source by themselves. "
-                            "Turn a mod off and press Mod, then Build, to remove it.", style="Ink.TLabel",
-                  wraplength=650).pack(anchor="w", pady=(0, 8))
-        ttk.Label(tab, text="Bosses Select content also needs the \"Extras\" rule enabled in the game "
-                            "(Settings tab here, or F1 > Options > Extras) before the boss slots appear.",
-                  style="Warn.TLabel", wraplength=650).pack(anchor="w", pady=(0, 8))
-
-        bar = ttk.Frame(tab, style="Ink.TFrame")
-        bar.pack(fill="x", pady=(0, 8))
-        ttk.Button(bar, text="Refresh", command=self.refresh_mods).pack(side="left")
-        ttk.Button(bar, text="Open mods folder", command=self.open_mods_folder).pack(side="left", padx=6)
-        ttk.Button(bar, text="Open art folder", command=self.open_art_folder).pack(side="left", padx=6)
-        ttk.Button(bar, text="Re-download clean source", command=self.redecomp_clean).pack(side="left", padx=6)
-
-        self.mods_box = tk.Frame(tab, background=PANEL)
-        self.mods_box.pack(fill="both", expand=True)
-        self.mods_log = tk.Text(tab, height=10, wrap="word")
-        self.mods_log.pack(fill="x", pady=(8, 0))
-        self._mod_vars = {}
-        self.refresh_mods()
-
-    def _mod_log(self, msg):
+    def _log_line(self, msg):
         text = str(msg)
-        if hasattr(self, "mods_log"):
-            self.mods_log.insert("end", text + "\n")
-            self.mods_log.see("end")
         if hasattr(self, "log"):
             self.log.configure(state="normal")
             self.log.insert("end", text + "\n")
@@ -3115,62 +2517,13 @@ class Launcher:
             self.log.configure(state="disabled")
 
     def open_art_folder(self):
-        """Where an art pack's pictures go, for the mods that can show them (src/art.c)."""
+        """Where an art pack's pictures go, for "Custom portraits" (src/art.c, docs/art-packs.md)."""
         folder = str(PATHS.data / "art")
         try:
             os.makedirs(folder, exist_ok=True)
             open_file(folder)
         except OSError as e:
-            self._mod_log("could not open the art folder: %s" % e)
-
-    def open_mods_folder(self):
-        try:
-            os.makedirs(MODS_DIR, exist_ok=True)
-            open_file(MODS_DIR)
-        except Exception as e:
-            self._mod_log("could not open mods folder: %s" % e)
-
-    def refresh_mods(self):
-        if not hasattr(self, "mods_box"):
-            return
-        for w in self.mods_box.winfo_children():
-            w.destroy()
-        mods = list_mods()
-        enabled = set(enabled_mods())
-        applied = set(applied_mods())
-        if not mods:
-            ttk.Label(self.mods_box, text="No mods found in mods/<ModName>/*.patch or *.diff",
-                      style="Ink.TLabel").pack(anchor="w")
-        self._mod_vars = {}
-        for name, patches in mods:
-            var = tk.BooleanVar(value=name in enabled)
-            self._mod_vars[name] = var
-            row = ttk.Frame(self.mods_box, style="Ink.TFrame")
-            row.pack(fill="x", pady=2)
-            cb = ttk.Checkbutton(row, text=name, variable=var, command=lambda n=name: self.toggle_mod(n))
-            cb.pack(side="left")
-            ttk.Label(row, text="%d patch file(s)" % len(patches), style="Ink.TLabel").pack(side="left", padx=6)
-            status = mod_status(name, enabled, applied)
-            ttk.Label(row, text=status, style="Ink.TLabel").pack(side="right", padx=6)
-        # Keep harmless stale choices visible as Needs Re-mod if a mod folder disappears
-        # only after it was applied; list_mods currently lists installed-in-source mods it can find.
-        pending = enabled != applied
-        if pending:
-            ttk.Label(self.mods_box, text="Selection changed: press Mod, then Build, to update installed source.",
-                      style="Ink.TLabel").pack(anchor="w", pady=(4, 0))
-
-    def toggle_mod(self, name):
-        var = getattr(self, "_mod_vars", {}).get(name)
-        on = bool(var.get()) if var is not None else False
-        cur = list(enabled_mods())
-        if on and name not in cur:
-            cur.append(name)
-        elif not on and name in cur:
-            cur.remove(name)
-        set_enabled_mods(cur)
-        self._mod_log("%s: %s; press Mod to %s, then Build." %
-                      (name, "enabled" if on else "disabled", "apply" if on else "remove"))
-        self.refresh_mods()
+            self._log_line("could not open the art folder: %s" % e)
 
     def build_controls_tab(self):
         outer = ttk.Frame(self.tabs, padding=(16, 12, 4, 12))
@@ -3798,8 +3151,6 @@ class Launcher:
                 elif kind == "log":
                     tag = "error" if ("error" in value.lower() and "warning" not in value.lower()) else None
                     self.write_log(value, tag)
-                elif kind == "mods-log":
-                    self._mod_log(value)
                 elif kind == "build-done":
                     ACTIVITY.release()
                     ok, text, then_play = value
@@ -3895,7 +3246,6 @@ class Launcher:
         running = self.game_running()
         busy = self.busy is not None or running
         self.build_button.configure(state="disabled" if busy else "normal")
-        self.mod_button.configure(state="disabled" if busy else "normal")
         if hasattr(self, "delete_build_button"):
             self.delete_build_button.configure(state="disabled" if busy else "normal")
         self.play_button.configure(state="disabled" if busy else "normal",

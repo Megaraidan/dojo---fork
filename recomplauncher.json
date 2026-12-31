@@ -129,7 +129,7 @@
     },
     {
       "id": "bugs", "label": "Fix the original's bugs", "group": "Rules",
-      "help": "Changes the game itself. Online, a rule holds only when both players have it on.",
+      "help": "Changes the game itself. Online, a rule holds only when both players have it on, and never in quick play.",
       "choices": [
         { "label": "Off (original)", "set": { "fix_original_bugs": "0" } },
         { "label": "On", "set": { "fix_original_bugs": "1" } }
@@ -153,6 +153,60 @@
         { "label": "On", "set": { "japanese_blood": "1" } }
       ],
       "defaults": { "japanese_blood": "0" }
+    },
+    {
+      "id": "bosses", "label": "Play as the bosses", "group": "Mods",
+      "help": "Katze and five more bosses on the VS character select, with their own weapons. Online it is on when both players have it on, never in quick play.",
+      "choices": [
+        { "label": "Off (original)", "set": { "bosses_select": "0" } },
+        { "label": "On", "set": { "bosses_select": "1" } }
+      ],
+      "defaults": { "bosses_select": "0" }
+    },
+    {
+      "id": "select_layout", "label": "Select screen with the bosses", "group": "Mods",
+      "help": "How the character select makes room for them. Each player's own choice, online too.",
+      "choices": [
+        { "label": "Small icons for the bosses", "set": { "char_select_layout": "mode1" } },
+        { "label": "All twelve icons smaller", "set": { "char_select_layout": "mode2" } }
+      ],
+      "defaults": { "char_select_layout": "mode1" }
+    },
+    {
+      "id": "costumes", "label": "Other costumes", "group": "Mods",
+      "help": "Square on the character select changes to the character's other costume. Online it is on when both players have it on, never in quick play.",
+      "choices": [
+        { "label": "Off (original)", "set": { "other_costumes": "0" } },
+        { "label": "On", "set": { "other_costumes": "1" } }
+      ],
+      "defaults": { "other_costumes": "0" }
+    },
+    {
+      "id": "arenas", "label": "More arenas", "group": "Mods",
+      "help": "A second page of arenas in VS. Online it is on when both players have it on, never in quick play.",
+      "choices": [
+        { "label": "Off (original)", "set": { "more_arenas": "0" } },
+        { "label": "On", "set": { "more_arenas": "1" } }
+      ],
+      "defaults": { "more_arenas": "0" }
+    },
+    {
+      "id": "fast_loading", "label": "Faster loading", "group": "Mods",
+      "help": "Reads the disc's files at once instead of at the console drive's speed. Online it is on when both players have it on, never in quick play.",
+      "choices": [
+        { "label": "Off (original)", "set": { "faster_loading": "0" } },
+        { "label": "On", "set": { "faster_loading": "1" } }
+      ],
+      "defaults": { "faster_loading": "0" }
+    },
+    {
+      "id": "portraits", "label": "Custom portraits", "group": "Mods",
+      "help": "The character select's portraits from an art pack in the game's art folder. Each player's own choice, online too.",
+      "choices": [
+        { "label": "Off (original)", "set": { "custom_portraits": "0" } },
+        { "label": "On", "set": { "custom_portraits": "1" } }
+      ],
+      "defaults": { "custom_portraits": "0" }
     }
   ]
 }

@@ -24,7 +24,9 @@ extern PcHill g_pcHill;
 
 /* A fighter, packed in a word: what a match reports of each side and the server keeps of the king. */
 #define PC_HILL_VALID          0x80000000u
-#define PC_HILL_CHAR(w)        ((int)((w) & 7))            /* the select screen's character slot */
+#define PC_HILL_CHAR(w)        ((int)((w) & 7) | (int)((w) >> 20 & 8)) /* the select screen's character slot */
+#define PC_HILL_CHAR_WORD(slot) (((unsigned int)(slot) & 7) | ((unsigned int)(slot) & 8) << 20)
+#define PC_HILL_OTHER_COSTUME  0x1000000u                  /* in the other costume (PC_COSTUMES) */
 #define PC_HILL_WEAPON(w)      ((int)((w) >> 3 & 15))      /* and its weapon slot */
 #define PC_HILL_LEFT_ARM_LOST  0x80u
 #define PC_HILL_LEGS_LOST      0x100u

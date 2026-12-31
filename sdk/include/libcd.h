@@ -136,6 +136,9 @@ int CdStatus(void);
 int CdMode(void);
 int CdLastCom(void);
 
+/* The port's own: a file's sectors read at once, whatever the virtual drive is doing. 0 if one couldn't be. */
+int CdReadSectorsAtOnce(int lba, int count, void *out);
+
 void StSetRing(u_long *ring_addr, u_long ring_size);
 void StClearRing(void);
 void StUnSetRing(void);

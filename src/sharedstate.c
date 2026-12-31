@@ -55,6 +55,11 @@ static uint64_t Add(uint64_t h, const uint8_t *state, const void *address, size_
     return h;
 }
 
+uint64_t SharedGameIdentity(void)
+{
+    return DOJO_GAME_IDENTITY;
+}
+
 uint64_t SharedStateHash(const uint8_t *state)
 {
     uint64_t h = 0xCBF29CE484222325ull;

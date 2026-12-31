@@ -12,7 +12,8 @@
 #include "online.h"
 #include "input.h"
 #include "pc_gameui.h"
-#include "pc_rules.h" /* g_charSelectLayout: kept in step with the setting below */
+#include "pc_art.h"
+#include "pc_rules.h" /* the select screen's looks: kept in step with the settings below */
 #include "jukebox.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -26,10 +27,11 @@
 
 typedef enum Page {
     PAGE_MAIN, PAGE_OPTIONS, PAGE_CONTROLS, PAGE_ONLINE, PAGE_PRIVATE, PAGE_CODE, PAGE_WAIT, PAGE_REPLAYS,
-    PAGE_JUKEBOX, PAGE_JUKEBOX_TRACKS, PAGE_COUNT
+    PAGE_JUKEBOX, PAGE_JUKEBOX_TRACKS, PAGE_MODS, PAGE_COUNT
 } Page;
 
-enum { MAIN_RESUME, MAIN_ONLINE, MAIN_OPTIONS, MAIN_CONTROLS, MAIN_JUKEBOX, MAIN_QUIT, MAIN_COUNT };
+enum { MAIN_RESUME, MAIN_ONLINE, MAIN_OPTIONS, MAIN_CONTROLS, MAIN_MODS, MAIN_JUKEBOX, MAIN_QUIT, MAIN_COUNT };
+enum { MOD_BOSSES, MOD_LAYOUT, MOD_COSTUMES, MOD_ARENAS, MOD_FAST_LOADING, MOD_PORTRAITS, MOD_BACK, MOD_COUNT };
 enum {
     JB_ENABLE, JB_MUTE, JB_VOLUME, JB_SYSTEM, JB_PLAYTHROUGH, JB_TRACK, JB_PREV, JB_NEXT, JB_PLAYPAUSE, JB_RESCAN,
     JB_TARGET_FIRST
@@ -40,7 +42,7 @@ static char sJukeboxTracksTitle[64];
 enum {
     OPT_FPS, OPT_SCALE, OPT_ASPECT, OPT_RENDERER, OPT_DOWNSAMPLE, OPT_CRT, OPT_CURVATURE, OPT_DISPLAY, OPT_VSYNC,
     OPT_VOLUME, OPT_COUNTER, OPT_DELAY, OPT_QUICK_PING, OPT_FIRST_TO, OPT_FIX_BUGS, OPT_EXTRAS, OPT_BLOOD,
-    OPT_CHAR_SELECT_LAYOUT, OPT_BACK,
+    OPT_BACK,
     OPT_COUNT
 };
 /* The controls page: the devices and rumble, then a row of bindings for each console button. */
@@ -60,14 +62,16 @@ enum { WAIT_LEAVE, WAIT_WATCH, WAIT_COUNT };
 
 /* The replays page's rows are the replays found, then Back. */
 static int sRowCounts[PAGE_COUNT] = {MAIN_COUNT, OPT_COUNT,  CTL_COUNT,  ONLINE_ROW_COUNT,
-                                     PRIVATE_COUNT, CODE_COUNT, WAIT_COUNT, 1, JB_TARGET_FIRST + 1, 6};
+                                     PRIVATE_COUNT, CODE_COUNT, WAIT_COUNT, 1, JB_TARGET_FIRST + 1, 6, MOD_COUNT};
 static const char *const sTitles[PAGE_COUNT] = {"DOJO",          "OPTIONS",      "CONTROLS",    "PLAY ONLINE",
                                                 "PRIVATE MATCH", "ENTER A CODE", "PLAY ONLINE", "REPLAYS",
-                                                "JUKEBOX", "JUKEBOX"};
+                                                "JUKEBOX", "JUKEBOX", "MODS"};
 static char sReplays[REPLAYS_SHOWN][96];
 static int sReplayCount;
 static const char *const sMainLabels[MAIN_COUNT] = {"Resume", "Play online", "Options",
-                                                     "Controls", "Jukebox", "Quit game"};
+                                                     "Controls", "Mods", "Jukebox", "Quit game"};
+static const char *const sModLabels[MOD_COUNT] = {"Play as the bosses", "Their select screen", "Other costumes", "More arenas",
+                                                    "Faster loading", "Custom portraits", "Back"};
 static const char *const sJukeboxLabels[JB_TARGET_FIRST] = {"Custom music",    "Muted",      "Music volume",
                                                                "Assignments",   "Play through breaks", "Now playing",
                                                                "Previous track", "Next track", "Play / Pause",
@@ -75,7 +79,7 @@ static const char *const sJukeboxLabels[JB_TARGET_FIRST] = {"Custom music",    "
 static const char *const sJukeboxTracksFixed[5] = {"Order", "Repeat", "Assignment", "Restart", "Back"};
 static const char *const sOptionLabels[OPT_COUNT] = {
     "Frame rate", "Resolution", "Aspect ratio", "Renderer", "Downsampling", "CRT", "CRT curvature", "Display",
-    "VSync", "Volume", "Frame counter", "Online input delay", "Quick play filter", "Private match set", "Original bugs", "Extras", "Blood", "Char select layout", "Back",
+    "VSync", "Volume", "Frame counter", "Online input delay", "Quick play filter", "Private match set", "Original bugs", "Extras", "Blood", "Back",
 };
 static const char *const sControlLabels[CTL_BIND] = {
     "Player 1 gamepad", "Player 2 gamepad", "Keyboard & mouse", "Left stick moves", "Stick dead zone", "Rumble",
@@ -235,12 +239,9 @@ static int RowHidden(int row)
     if (sPage == PAGE_MAIN) {
         return row == MAIN_JUKEBOX && !JukeboxReady();
     }
-    if (sPage == PAGE_OPTIONS && row == OPT_CHAR_SELECT_LAYOUT) {
-#ifdef DOJO_CHAR_SELECT_LAYOUTS
-        return !g_settings.extras;
-#else
-        return 1;
-#endif
+    if (sPage == PAGE_MODS) {
+        return (row == MOD_LAYOUT && !g_settings.bosses) ||
+               (row == MOD_PORTRAITS && PcArt("portraits", 6 * 966 * 2) == NULL);
     }
     return 0;
 }
@@ -259,6 +260,10 @@ static void Back(void)
     case PAGE_CONTROLS:
         Go(PAGE_MAIN);
         sRow = MAIN_CONTROLS;
+        break;
+    case PAGE_MODS:
+        Go(PAGE_MAIN);
+        sRow = MAIN_MODS;
         break;
     case PAGE_JUKEBOX:
         Go(PAGE_MAIN);
@@ -301,6 +306,20 @@ static int Step(int value, int dir, int lo, int hi)
 {
     value += dir;
     return value < lo ? hi : (value > hi ? lo : value);
+}
+
+static void ChangeMod(void)
+{
+    Settings *s = &g_settings;
+    switch (sRow) {
+    case MOD_BOSSES: s->bosses = !s->bosses; break;
+    case MOD_COSTUMES: s->costumes = !s->costumes; break;
+    case MOD_ARENAS: s->arenas = !s->arenas; break;
+    case MOD_FAST_LOADING: s->fastLoading = !s->fastLoading; break;
+    case MOD_LAYOUT: g_charSelectLayout = s->charSelectLayout = !s->charSelectLayout; break;
+    case MOD_PORTRAITS: g_customPortraits = s->customPortraits = !s->customPortraits; break;
+    }
+    sApply(OVERLAY_CHANGE_RULES);
 }
 
 static void ChangeOption(int dir)
@@ -381,10 +400,6 @@ static void ChangeOption(int dir)
     case OPT_BLOOD:
         s->jpBlood = !s->jpBlood;
         sApply(OVERLAY_CHANGE_RULES);
-        break;
-    case OPT_CHAR_SELECT_LAYOUT:
-        s->charSelectLayout = Step(s->charSelectLayout, dir ? dir : 1, 0, SETTINGS_CHAR_SELECT_LAYOUT_COUNT - 1);
-        g_charSelectLayout = s->charSelectLayout; /* live: the select screen reads it per frame */
         break;
     case OPT_DELAY:
         s->onlineDelay = Step(s->onlineDelay, dir ? dir : 1, -1, 8); /* the next match on */
@@ -743,6 +758,7 @@ static void Change(int dir)
             break;
         case MAIN_OPTIONS: Go(PAGE_OPTIONS); break;
         case MAIN_CONTROLS: Go(PAGE_CONTROLS); sCol = 0; break;
+        case MAIN_MODS: Go(PAGE_MODS); break;
         case MAIN_JUKEBOX:
             sRowCounts[PAGE_JUKEBOX] = JB_TARGET_FIRST + JukeboxTargetCount() + 1;
             Go(PAGE_JUKEBOX);
@@ -752,6 +768,15 @@ static void Change(int dir)
         break;
     case PAGE_OPTIONS:
         ChangeOption(dir);
+        break;
+    case PAGE_MODS:
+        if (sRow == MOD_BACK) {
+            if (dir == 0) {
+                Back();
+            }
+        } else {
+            ChangeMod();
+        }
         break;
     case PAGE_CONTROLS:
         ChangeControl(dir);
@@ -1172,6 +1197,33 @@ static void JukeboxTracksValue(int row, char *out, size_t size)
     }
 }
 
+/* Each of the first four, online, holds only where both players have it on, and never in quick play. */
+static void ModValue(int row, char *out, size_t size)
+{
+    const Settings *s = &g_settings;
+    out[0] = 0;
+    switch (row) {
+    case MOD_BOSSES:
+        snprintf(out, size, "%s", s->bosses ? "On: Katze and five more in VS" : "Off");
+        break;
+    case MOD_LAYOUT:
+        snprintf(out, size, "%s", s->charSelectLayout ? "All twelve icons smaller" : "Small icons for the bosses");
+        break;
+    case MOD_COSTUMES:
+        snprintf(out, size, "%s", s->costumes ? "On: Square changes the costume" : "Off");
+        break;
+    case MOD_ARENAS:
+        snprintf(out, size, "%s", s->arenas ? "On: a second page in VS" : "Off");
+        break;
+    case MOD_FAST_LOADING:
+        snprintf(out, size, "%s", s->fastLoading ? "On" : "Off: the console's speed");
+        break;
+    case MOD_PORTRAITS:
+        snprintf(out, size, "%s", s->customPortraits ? "On: from the art folder" : "Off");
+        break;
+    }
+}
+
 static void OptionValue(int row, char *out, size_t size)
 {
     const Settings *s = &g_settings;
@@ -1257,12 +1309,6 @@ static void OptionValue(int row, char *out, size_t size)
     case OPT_BLOOD:
         snprintf(out, size, "%s", s->jpBlood ? "Amber, as in Japan (online: if both)" : "Red, as in the USA");
         break;
-    case OPT_CHAR_SELECT_LAYOUT: {
-        static const char *const names[SETTINGS_CHAR_SELECT_LAYOUT_COUNT] = {
-            "Mode 1: smaller boss icons", "Mode 2: shrunk icons + pullback"};
-        snprintf(out, size, "%s", names[s->charSelectLayout]);
-        break;
-    }
     case OPT_FIRST_TO:
         if (s->firstTo) {
             snprintf(out, size, "First to %d (when you host a private match)", s->firstTo);
@@ -2037,6 +2083,7 @@ static const char *RowLabel(int row, char *buffer, size_t size)
     switch (sPage) {
     case PAGE_MAIN: return sMainLabels[row];
     case PAGE_OPTIONS: return sOptionLabels[row];
+    case PAGE_MODS: return sModLabels[row];
     case PAGE_JUKEBOX:
         if (row < JB_TARGET_FIRST) {
             return sJukeboxLabels[row];
@@ -2261,8 +2308,10 @@ static void DrawMenu(void)
          * running into (or being cut off inside) the value text. */
         value[0] = 0;
         if (!binding && (sPage == PAGE_OPTIONS || sPage == PAGE_CONTROLS || sPage == PAGE_JUKEBOX ||
-                         sPage == PAGE_JUKEBOX_TRACKS)) {
-            if (sPage == PAGE_OPTIONS) {
+                         sPage == PAGE_JUKEBOX_TRACKS || sPage == PAGE_MODS)) {
+            if (sPage == PAGE_MODS) {
+                ModValue(row, value, sizeof(value));
+            } else if (sPage == PAGE_OPTIONS) {
                 OptionValue(row, value, sizeof(value));
             } else if (sPage == PAGE_JUKEBOX) {
                 JukeboxValue(row, value, sizeof(value));
@@ -2291,6 +2340,12 @@ static void DrawMenu(void)
                  locked ? 120 : 150);
         }
         y += ROW_H;
+    }
+    if (sPage == PAGE_MODS) {
+        Wrapped(left + 22, y + 10, panelW - 44,
+                "A change counts from the next time you are at the main menu. Online, in private matches and King of the "
+                "Hill, a mod is on when both players have it on. Quick play is always the original game.",
+                140, 130, 115);
     }
     if (row < sRowCounts[sPage]) {
         Text(left + panelW - 30, bottom - 4, 1, "v", 200, 190, 150);
@@ -2500,7 +2555,7 @@ static void Update(void)
             lastScanGen = gen; /* keep in step so entering the tracks page does not false-trigger */
         }
     }
-    if (sOpen && sPage != PAGE_MAIN && sPage != PAGE_OPTIONS && sPage != PAGE_CONTROLS && sPage != PAGE_JUKEBOX &&
+    if (sOpen && sPage != PAGE_MAIN && sPage != PAGE_OPTIONS && sPage != PAGE_CONTROLS && sPage != PAGE_MODS && sPage != PAGE_JUKEBOX &&
         sPage != PAGE_JUKEBOX_TRACKS) {
         /* the status line changes as the server answers */
         static char lastStatus[200];

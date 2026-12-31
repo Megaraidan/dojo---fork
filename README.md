@@ -183,13 +183,21 @@ The launcher's Settings tab and the in-game options menu (**F1**) change the sam
 | `fix_original_bugs` | 0 / 1 | Fix the original game's bugs (below). |
 | `extras` | 0 / 1 | What the disc holds that play never reached: the hidden Stage 18 as a ninth row of VS's stage select, an Open World tenth row (the castle's stages joined by Story's portals; either fighter crossing takes both, online too), and the unused two-player Continue screen (both players' wins) in two-player VS. |
 | `japanese_blood` | 0 / 1 | The Japanese release's semi-transparent amber blood instead of opaque red. |
+| `bosses_select` | 0 / 1 | Mod: Katze and five more bosses on VS's character select, each with a weapon of its own. |
+| `other_costumes` | 0 / 1 | Mod: Square on the character select changes to the character's other costume (Story's in VS, VS's in Story). |
+| `more_arenas` | 0 / 1 | Mod: a second page of arenas in VS. |
+| `faster_loading` | 0 / 1 | Mod: the disc's files are read at once, not at the console drive's speed. |
+| `char_select_layout` | `mode1`, `mode2` | How the character select makes room for the bosses: small icons for them, or all twelve smaller. |
+| `custom_portraits` | 0 / 1 | The character select's portraits from an art pack ([docs/art-packs.md](docs/art-packs.md)). Dojo comes without one. |
 | `downsample` | `off`, `smooth`, `native` | How the picture, drawn at `scale` times the console's resolution, reaches the window (Vulkan only). `off`: filtered (bilinear). `smooth`: each pixel of the window the average of all the drawn pixels it covers, which is supersampling (anti-aliasing) when the picture is drawn finer than the window shows it (a high `scale`). `native`: brought down to the console's own resolution (each console pixel the average of the `scale` x `scale` drawn under it, so edges stay smooth), then shown as sharp square pixels. |
 | `crt` | `off`, `scanlines`, `aperture`, `mask` | A CRT television's look (Vulkan only), from the picture at the console's resolution: each line a beam whose spot widens with its brightness, the gaps between lines dark; `aperture` adds an aperture grille's vertical phosphor stripes, `mask` a shadow mask's staggered triads, at the window's own pixels. Best full screen at a high resolution. |
 | `crt_curvature` | 0 / 1 | The CRT's glass curved, its corners rounded and darkened. |
 
-The last three are the *rules*: all off is the original game. They change the game itself, so online a rule
-holds only when both players have it on; replays and watched matches carry the match's. Offline they apply at
-once. The bugs fixed, each from the decompilation's `docs/findings.md` and each under `PC_FIX_BUGS` in the
+`fix_original_bugs`, `extras`, `japanese_blood` and the four mods are the *rules*: all off is the original game.
+They change the game itself, so in a private match or King of the Hill a rule holds only when both players have it
+on, and **quick play is always the original game**, whatever its players have on; replays and watched matches carry
+the match's. Offline the first three apply at once and a mod from the next time you are at the main menu (F1, Mods).
+`char_select_layout` and `custom_portraits` only change your own picture, so they are yours alone. The bugs fixed, each from the decompilation's `docs/findings.md` and each under `PC_FIX_BUGS` in the
 game's code: the computer never evading (`IsWeaponSwingPlaneVertical` compared unsigned); a crippled left arm
 leaving its upper half hittable and the right upper arm not; striking a defeated fighter scarring player one;
 the computer's flank check probing one side twice; Katze never sidestepping down; hit spheres' squared radii
@@ -207,7 +215,8 @@ at once; aspect ratio and renderer on the next start.
 
 Press **F1** in the game and choose **Play online**:
 
-- **Quick play**: matched with whoever else is looking.
+- **Quick play**: matched with whoever else is looking, on the same version. Always the original game: rules and mods
+  are off.
 - **Private match**: create a room and read its six-letter code to a friend, who joins with it. Or skip the
   server: **Host directly** (the host forwards UDP port 7778 on their router to play over the internet) and the
   friend uses **Join directly by address**.
@@ -303,7 +312,7 @@ stderr), `DOJO_DUMP_DESYNC` (netplay saves its state before a field the two mach
 sample to the next, for testing netplay's per-tick input), `DOJO_DUMP_SETTLED=field` and `DOJO_DUMP_WATCH=field`
 (a player's settled state before that field, a spectator's; `all` for every checked field to 600), and
 `DOJO_QUICK_MAX_PING`, `DOJO_FIRST_TO` (those settings, for a test), `DOJO_RULES` (the rules as bits: 1 bugs
-fixed, 2 extras, 4 Japanese blood; a `DOJO_NET` test's two machines must be given the same), `DOJO_LOG_FPS` (the frame counter to the log), `DOJO_DISPLAY_HZ` (as if the display ran at that rate), `DOJO_KEEP_SETTINGS` (a hidden or scripted run reads and writes dojo.ini after all, for testing it), `DOJO_REPLAY=file` (plays a replay from
+fixed, 2 extras, 4 Japanese blood, 8 bosses, 16 other costumes, 32 more arenas, 64 faster loading; a `DOJO_NET` test's two machines must be given the same), `DOJO_SELECT_LAYOUT=1|2` and `DOJO_CUSTOM_PORTRAITS=0|1` (those settings), `DOJO_LOG_FPS` (the frame counter to the log), `DOJO_DISPLAY_HZ` (as if the display ran at that rate), `DOJO_KEEP_SETTINGS` (a hidden or scripted run reads and writes dojo.ini after all, for testing it), `DOJO_REPLAY=file` (plays a replay from
 `replays/`), `DOJO_HIDDEN` (no window on the screen, the software renderer and the default settings, dojo.ini neither read
 nor written: for tests run while someone uses the machine; with `DOJO_RENDERER=vulkan`, Vulkan draws into a
 hidden window it never presents to), `DOJO_DOWNSAMPLE`, `DOJO_CRT`, `DOJO_CRT_CURVATURE` (those settings),

@@ -31,6 +31,7 @@
 #include "netplay.h"
 #include "pc_substep.h"
 #include "pc_rules.h"
+#include "game_state.h"
 #include "savestate.h"
 #include "sharedstate.h"
 #include "vk_renderer.h"
@@ -1011,11 +1012,7 @@ static void ApplySetting(OverlayChange change)
         }
         break;
     case OVERLAY_CHANGE_RULES:
-        /* Offline only, as the rate: an online match keeps the rules agreed. */
-        if (!NetplayActive()) {
-            g_pcRules = HostOwnRules();
-        }
-        break;
+        break; /* offline, taken as the game runs (HostOfflineRules); an online match keeps the rules agreed */
     case OVERLAY_CHANGE_JUKEBOX:
         JukeboxSetEnabled(g_settings.jukeboxEnabled);
         JukeboxSetVolume(g_settings.jukeboxVolume);
@@ -1057,7 +1054,23 @@ int HostOwnTicksPerFrame(void)
 int HostOwnRules(void)
 {
     return (g_settings.fixBugs ? PC_RULE_FIX_BUGS : 0) | (g_settings.extras ? PC_RULE_EXTRAS : 0) |
-           (g_settings.jpBlood ? PC_RULE_JP_BLOOD : 0);
+           (g_settings.jpBlood ? PC_RULE_JP_BLOOD : 0) | (g_settings.bosses ? PC_RULE_BOSSES : 0) |
+           (g_settings.costumes ? PC_RULE_COSTUMES : 0) | (g_settings.arenas ? PC_RULE_ARENAS : 0) |
+           (g_settings.fastLoading ? PC_RULE_FAST_LOADING : 0);
+}
+
+/* The offline game's rules, `current` being those it runs with: the player's own, but the mods' only change where no
+ * character select or bout is under way, which began without them. */
+int HostOfflineRules(int current)
+{
+    switch (gGameState) {
+    case GAME_STATE_BOOT_VERSION: case GAME_STATE_INIT_OPENING: case GAME_STATE_UPDATE_OPENING:
+    case GAME_STATE_INIT_MAIN_MENU: case GAME_STATE_UPDATE_MAIN_MENU:
+    case GAME_STATE_INIT_OPTIONS_MENU: case GAME_STATE_UPDATE_OPTIONS_MENU:
+        return HostOwnRules();
+    default:
+        return (HostOwnRules() & ~PC_RULE_MODS) | (current & PC_RULE_MODS);
+    }
 }
 
 static void GameEntry(void)
@@ -1221,11 +1234,22 @@ int main(int argc, char **argv)
             g_settings.firstTo = atoi(SDL_getenv("DOJO_FIRST_TO"));
         }
         if (SDL_getenv("DOJO_RULES")) {
-            /* pc_rules.h's bits: 1 bugs fixed, 2 extras, 4 Japanese blood */
+            /* pc_rules.h's bits: 1 bugs fixed, 2 extras, 4 Japanese blood, 8 bosses, 16 costumes, 32 arenas,
+             * 64 faster loading */
             int rules = atoi(SDL_getenv("DOJO_RULES"));
             g_settings.fixBugs = !!(rules & PC_RULE_FIX_BUGS);
             g_settings.extras = !!(rules & PC_RULE_EXTRAS);
             g_settings.jpBlood = !!(rules & PC_RULE_JP_BLOOD);
+            g_settings.bosses = !!(rules & PC_RULE_BOSSES);
+            g_settings.costumes = !!(rules & PC_RULE_COSTUMES);
+            g_settings.arenas = !!(rules & PC_RULE_ARENAS);
+            g_settings.fastLoading = !!(rules & PC_RULE_FAST_LOADING);
+        }
+        if (SDL_getenv("DOJO_SELECT_LAYOUT")) {
+            g_settings.charSelectLayout = g_charSelectLayout = atoi(SDL_getenv("DOJO_SELECT_LAYOUT")) == 2;
+        }
+        if (SDL_getenv("DOJO_CUSTOM_PORTRAITS")) {
+            g_settings.customPortraits = g_customPortraits = atoi(SDL_getenv("DOJO_CUSTOM_PORTRAITS")) != 0;
         }
         if (scale) {
             g_settings.scale = atoi(scale) < 1 ? 1 : (atoi(scale) > 8 ? 8 : atoi(scale));
@@ -1301,8 +1325,9 @@ int main(int argc, char **argv)
     }
     fprintf(stderr, "simulation: %d ticks a frame (%d a second)\n", g_pcTicksPerFrame, g_pcTicksPerFrame * 30);
     if (g_pcRules) {
-        fprintf(stderr, "rules:%s%s%s\n", PC_FIX_BUGS ? " bugs fixed" : "", PC_EXTRAS ? " extras" : "",
-                PC_JP_BLOOD ? " japanese blood" : "");
+        fprintf(stderr, "rules:%s%s%s%s%s%s%s\n", PC_FIX_BUGS ? " bugs fixed" : "", PC_EXTRAS ? " extras" : "",
+                PC_JP_BLOOD ? " japanese blood" : "", PC_BOSSES ? " bosses" : "", PC_COSTUMES ? " costumes" : "",
+                PC_ARENAS ? " arenas" : "", PC_FAST_LOADING ? " faster loading" : "");
     }
     {
         OverlayContext context;
@@ -1445,6 +1470,7 @@ int main(int argc, char **argv)
              * written before each tick, not only at vertical blanks as the console's BIOS does, so at a high
              * rate a press counts from the next tick; the field's sound is taken after a blank: host work,
              * done here on the host's stack rather than the game's. */
+            g_pcRules = HostOfflineRules(g_pcRules);
             HostFillPads();
             ContextSwitchToGame();
             newField = KernelLastYieldWasBlank();

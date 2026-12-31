@@ -50,13 +50,14 @@ def main():
     p.add_argument('--seconds', type=int, default=60)
     p.add_argument('--port', type=int, default=17777)
     p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--rules', type=int, default=0, help='the rules and mods both players have on (DOJO_RULES)')
     p.add_argument('--keep', type=Path, help='a folder to leave the logs in')
     args = p.parse_args()
 
     address = wsl_output('hostname -I').split()[0]
     folder = args.keep or Path(tempfile.mkdtemp(prefix='dojo-crossplay-'))
     folder.mkdir(parents=True, exist_ok=True)
-    common = dict(DOJO_HIDDEN='1', DOJO_RENDERER='software', DOJO_HASH_EVERY='60', DOJO_DUMP_DESYNC='1',
+    common = dict(DOJO_HIDDEN='1', DOJO_RULES=str(args.rules), DOJO_RENDERER='software', DOJO_HASH_EVERY='60', DOJO_DUMP_DESYNC='1',
                   DOJO_QUICK_MAX_PING='1000', DOJO_EXIT_FIELD='1000000',
                   DOJO_PRESS=','.join('%d:x' % f for f in range(60, 40000, 70)), DOJO_SERVER='%s:%d' % (address, args.port), SDL_AUDIODRIVER='dummy')
     online = {'direct': ('host', 'connect:%s' % address), 'quick': ('quick', 'quick'),

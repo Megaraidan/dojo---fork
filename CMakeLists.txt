@@ -282,12 +282,6 @@ set_property(SOURCE ${GENERATED_DIR}/asm_rec.c ${GENERATED_DIR}/libgte_rec.c ${G
 target_include_directories(dojo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include ${REPO_ROOT}/include
     ${GENERATED_DIR} ${VULKAN_HEADERS_DIR}/include)
 target_compile_definitions(dojo PRIVATE TARGET_PC _CRT_SECURE_NO_WARNINGS)
-# The options menu's row for the Character Select Layouts mod: only in a game built with it.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${REPO_ROOT}/src/select_ui.c)
-file(STRINGS ${REPO_ROOT}/src/select_ui.c CHAR_SELECT_LAYOUTS REGEX "CharSelectLayoutMode" LIMIT_COUNT 1)
-if(CHAR_SELECT_LAYOUTS)
-    target_compile_definitions(dojo PRIVATE DOJO_CHAR_SELECT_LAYOUTS)
-endif()
 target_compile_options(dojo PRIVATE -std=gnu11 -fno-strict-aliasing -fwrapv -fno-omit-frame-pointer)
 add_custom_command(TARGET dojo POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SDL3_RUNTIME}" $<TARGET_FILE_DIR:dojo>

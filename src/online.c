@@ -51,8 +51,8 @@
  * sound and the unused billboard kinds' UVs as on the console, not from the stack (0.1.9). 7: the pause menu, Open World
  * and the running-attack warp fixed (made for 0.1.10, whose release shipped an older decompilation). 8: the decompilation
  * those are in, first shipped in 0.1.12. 11: King of the Hill's own rules (pc_hill.h). 12: locals the original leaves unset are 0
- * (CMakeLists.txt), for Windows and Linux to play each other. */
-#define SIM_REVISION    12
+ * (CMakeLists.txt), for Windows and Linux to play each other. 13: the mods as rules, and quick play without any. */
+#define SIM_REVISION    13
 #define PUNCH_MS        150
 #define RELAY_AFTER_MS  1500 /* no direct answer by then: through the server */
 #define SETUP_GIVE_UP_MS 20000
@@ -136,6 +136,11 @@ static struct {
     uint8_t *offline;
     int offlineSaved;
     int phase, phaseField; /* the preparation's walk through the menus */
+    /* The mods (PC_RULE_MODS) change the character select from its opening on, so a match with any starts from one
+     * opened with its rules: from the main menu as the preparation passed it, made when first wanted and kept. */
+    uint8_t *menu;
+    uint8_t *modStart;
+    int modStartRules, modStartReady;
 
     /* Session packets that came, for netplay's transport. */
     struct {
@@ -322,11 +327,17 @@ static void PutOfflineAside(void)
     }
 }
 
-/* A kept fighter the game can take: a playable character (not Katze, whom VS mode's hill doesn't offer) and one
- * of the eight weapons. Anything else, the king chooses. */
-static uint32_t UsableKept(uint32_t kept)
+/* A kept fighter the game can take: a playable character and one of the eight weapons, or with the bosses, one of them
+ * (its weapon is its own). Anything else, the king chooses. */
+static uint32_t UsableKept(uint32_t kept, int rules)
 {
-    return (kept & PC_HILL_VALID) && PC_HILL_CHAR(kept) < 6 && PC_HILL_WEAPON(kept) < 8 ? kept : 0;
+    if (!(kept & PC_HILL_VALID)) {
+        return 0;
+    }
+    if (PC_HILL_CHAR(kept) < 6) {
+        return PC_HILL_WEAPON(kept) < 8 ? kept : 0;
+    }
+    return (rules & PC_RULE_BOSSES) && PC_HILL_CHAR(kept) < 12 && PC_HILL_WEAPON(kept) < 9 ? kept : 0;
 }
 
 /* The game a match, a watched match or a replay runs: its rate, its rules, and King of the Hill's. */
@@ -335,7 +346,7 @@ static void SetMatchGame(int ticks, int rules, int hill, uint32_t kept)
     g_pcTicksPerFrame = ticks;
     g_pcRules = rules;
     g_pcHill.on = hill;
-    g_pcHill.kept = hill ? (int)UsableKept(kept) : 0;
+    g_pcHill.kept = hill ? (int)UsableKept(kept, rules) : 0;
 }
 
 static void BringOfflineBack(void)
@@ -345,7 +356,7 @@ static void BringOfflineBack(void)
         O.offlineSaved = 0;
     }
     HostSetSimulationMargin(HostOwnMargin());
-    SetMatchGame(HostOwnTicksPerFrame(), HostOwnRules(), 0, 0);
+    SetMatchGame(HostOwnTicksPerFrame(), HostOfflineRules(g_pcRules), 0, 0); /* (the state's own, just loaded) */
     NetplaySetCardsOff(0);
     HostResetPacing();
 }
@@ -381,6 +392,35 @@ static void StartPreparing(void)
     O.phaseField = 0;
 }
 
+/* Whether the state a match with these rules starts from is there; if not, it is being prepared from here on. */
+static int StartReady(int rules)
+{
+    if (!O.start) {
+        return 0;
+    }
+    if (!(rules & PC_RULE_MODS) || (O.modStartReady && O.modStartRules == rules)) {
+        return 1;
+    }
+    if (!O.preparing) {
+        PutOfflineAside();
+        SaveStateLoad(O.menu);
+        HostSetSimulationMargin(ONLINE_MARGIN);
+        SetMatchGame(1, rules, 0, 0);
+        NetplaySetCardsOff(1);
+        O.modStartReady = 0;
+        O.modStartRules = rules;
+        O.preparing = 1;
+        O.phase = 3;
+        O.phaseField = 0;
+    }
+    return 0;
+}
+
+static void LoadStart(int rules)
+{
+    SaveStateLoad(rules & PC_RULE_MODS ? O.modStart : O.start);
+}
+
 /* Some fields of the preparation; returns 1 when the state is ready. */
 static int ContinuePreparing(void)
 {
@@ -401,6 +441,11 @@ static int ContinuePreparing(void)
         case 1: /* the main menu: down to VS, then cross */
             if (field - O.phaseField == 40) {
                 pad = PAD_DOWN;
+            } else if (field - O.phaseField == 69) {
+                if (!O.menu) {
+                    O.menu = SDL_malloc(SaveStateCapacity());
+                }
+                SaveStateSave(O.menu); /* on VS, nothing pressed */
             } else if (field - O.phaseField >= 70 && (field - O.phaseField) % 20 < 4) {
                 pad = PAD_CROSS;
             }
@@ -433,6 +478,29 @@ static int ContinuePreparing(void)
                 return 1;
             }
             break;
+        case 3: /* from the main menu again, with a match's mods: cross, then the character select, settled */
+            if (gGameState == GS_UPDATE_CHARACTER_SELECT) {
+                O.phase = 4;
+                O.phaseField = field;
+            } else if (field % 20 < 4) {
+                pad = PAD_CROSS;
+            }
+            break;
+        case 4:
+            if (field - O.phaseField >= 60) {
+                if (!O.modStart) {
+                    O.modStart = SDL_malloc(SaveStateCapacity());
+                }
+                SaveStateSave(O.modStart);
+                O.modStartReady = 1;
+                O.preparing = 0;
+                fprintf(stderr, "online: %u ms: the starting state with rules %d is ready (%d fields, hash %016llx)\n",
+                        (unsigned)SDL_GetTicks(), O.modStartRules, field,
+                        (unsigned long long)SharedStartHash(O.modStart));
+                BringOfflineBack();
+                return 1;
+            }
+            break;
         }
         if (field > 20000) {
             O.preparing = 0;
@@ -447,6 +515,14 @@ static int ContinuePreparing(void)
 }
 
 /* -- the server ----------------------------------------------------------------------------------------- */
+
+/* This game as the server takes it: what it pairs by, so that nobody waits for or meets a player whose game would turn
+ * theirs away (UpdateSetup). The name goes before the last word, which came later (0.1.18). */
+static void SendHello(void)
+{
+    SendServer("HELLO %d %016llx %s %016llx", PROTOCOL, (unsigned long long)DiscIdentity(), g_settings.name,
+               (unsigned long long)(SharedGameIdentity() ^ (SIM_REVISION * 0x9E3779B97F4A7C15ull)));
+}
 
 static int ParseAddress(const char *text, struct sockaddr_in *out)
 {
@@ -532,7 +608,7 @@ void OnlineConnect(void)
     O.state = ONLINE_CONNECTING;
     O.connectStartMs = O.lastPingMs = NowMs();
     O.lastServerMs = NowMs();
-    SendServer("HELLO %d %016llx %s", PROTOCOL, (unsigned long long)DiscIdentity(), g_settings.name);
+    SendHello();
     /* The starting state is prepared now, while the player chooses. */
     StartPreparing();
 }
@@ -1140,7 +1216,7 @@ static void StartMatch(void)
     O.pushAcked = 0;
     O.lastPushMs = 0;
     PutOfflineAside();
-    SaveStateLoad(O.start);
+    LoadStart(O.rules);
     HostSetSimulationMargin(ONLINE_MARGIN);
     SetMatchGame(O.ticks, O.rules, O.mode == ONLINE_KOTH, O.hillKept);
     O.afkSent = 0;
@@ -1238,13 +1314,17 @@ static void UpdateSetup(void)
             PingNote(note, sizeof(note));
             O.matchId = 0;
             O.state = O.serverless ? AfterMatch() : ONLINE_IDLE;
-            snprintf(text, sizeof(text), "%s's game differs from yours (another version or disc). %s",
+            snprintf(text, sizeof(text), "%s plays another version of Dojo, or another disc: update both. %s",
                      O.peerName, note);
             Message(text);
             return;
         }
         O.ticks = O.peerTicks > HostOwnTicksPerFrame() ? O.peerTicks : HostOwnTicksPerFrame();
-        O.rules = O.peerRules & HostOwnRules() & PC_RULE_ALL; /* a rule only both players have on */
+        /* A rule only both players have on; in quick play none, always the console's game. */
+        O.rules = O.mode == ONLINE_QUICK ? 0 : O.peerRules & HostOwnRules() & PC_RULE_ALL;
+        if (!StartReady(O.rules)) {
+            return; /* and here again when it is */
+        }
         O.delay = O.peerDelay > O.ownDelay ? O.peerDelay : O.ownDelay;
         O.firstTo = SetLength();
         O.sentReady = 1;
@@ -1402,7 +1482,7 @@ int OnlineUpdate(void)
         if (now - O.lastPingMs >= PING_MS && O.state != ONLINE_OFF && !O.serverless) {
             O.lastPingMs = now;
             if (O.state == ONLINE_CONNECTING) {
-                SendServer("HELLO %d %016llx %s", PROTOCOL, (unsigned long long)DiscIdentity(), g_settings.name);
+                SendHello();
             } else {
                 SendServer("PING");
             }
@@ -1429,7 +1509,7 @@ int OnlineUpdate(void)
     default:
         break;
     }
-    return 0;
+    return O.preparing != 0; /* (UpdateSetup may have begun: the state loaded for it isn't the host's to run) */
 }
 
 /* -- watching ------------------------------------------------------------------------------------------ */
@@ -1565,8 +1645,11 @@ int OnlineWatchField(void)
                 Message("That replay was made by another version of Dojo: it can't be played here.");
                 return 0;
             }
+            if (!StartReady(O.W.rules)) {
+                return 0;
+            }
             PutOfflineAside();
-            SaveStateLoad(O.start);
+            LoadStart(O.W.rules);
             HostSetSimulationMargin(ONLINE_MARGIN);
             NetplaySetCardsOff(1);
             SetMatchGame(O.W.ticks, O.W.rules, O.W.hill, O.W.hillKept);
@@ -1600,12 +1683,12 @@ int OnlineWatchField(void)
         SendServer("WATCH %lu %lu", (unsigned long)O.W.matchId, (unsigned long)O.W.have);
     }
     if (!O.W.running) {
-        if (!O.start || O.W.have == 0) {
+        if (O.W.have == 0 || !StartReady(O.W.rules)) {
             return 0;
         }
         /* The fight's first inputs are in: from the starting state, at the match's rate. */
         PutOfflineAside();
-        SaveStateLoad(O.start);
+        LoadStart(O.W.rules);
         HostSetSimulationMargin(ONLINE_MARGIN);
         NetplaySetCardsOff(1);
         SetMatchGame(O.W.ticks, O.W.rules, O.W.hill, O.W.hillKept);
@@ -1730,7 +1813,7 @@ void OnlineDescribe(char *out, int size)
         if (O.serverless && O.role == 1) {
             snprintf(out, (size_t)size, "Connecting to the host...");
         } else {
-            char ping[48] = "", set[40] = "", rules[96] = "";
+            char ping[48] = "", set[40] = "", rules[200] = "";
             int length = SetLength();
             if (O.rttSamples > 0) {
                 snprintf(ping, sizeof(ping), ", %u ms (%s)", (unsigned)O.rttMs, O.direct ? "direct" : "through the server");
@@ -1744,14 +1827,22 @@ void OnlineDescribe(char *out, int size)
                     snprintf(set, sizeof(set), " Set: no end.");
                 }
             }
-            if (O.haveHello && O.mode != ONLINE_KOTH) {
+            if (O.mode == ONLINE_QUICK) {
+                if (HostOwnRules()) {
+                    snprintf(rules, sizeof(rules), " Quick play is the original game: your mods and rules are off.");
+                }
+            } else if (O.haveHello && O.mode != ONLINE_KOTH) {
                 /* a rule holds only if both have it on: say when the other's missing hides one (Open World...) */
                 int mine = HostOwnRules() & PC_RULE_ALL, both = mine & O.peerRules;
                 if (mine & ~both) {
-                    snprintf(rules, sizeof(rules), " Off, as %s hasn't got it on:%s%s%s.", O.peerName,
+                    snprintf(rules, sizeof(rules), " Off, as %s hasn't got it on:%s%s%s%s%s%s%s.", O.peerName,
                              (mine & ~both & PC_RULE_FIX_BUGS) ? " fix bugs" : "",
                              (mine & ~both & PC_RULE_EXTRAS) ? " extras (Open World, hidden stage)" : "",
-                             (mine & ~both & PC_RULE_JP_BLOOD) ? " amber blood" : "");
+                             (mine & ~both & PC_RULE_JP_BLOOD) ? " amber blood" : "",
+                             (mine & ~both & PC_RULE_BOSSES) ? " bosses" : "",
+                             (mine & ~both & PC_RULE_COSTUMES) ? " other costumes" : "",
+                             (mine & ~both & PC_RULE_ARENAS) ? " more arenas" : "",
+                             (mine & ~both & PC_RULE_FAST_LOADING) ? " faster loading" : "");
                 }
             }
             snprintf(out, (size_t)size, "Opponent found: %s%s.%s%s Connecting...", O.peerName, ping, set, rules);

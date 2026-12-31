@@ -96,6 +96,19 @@ int CdReadRawSector(int lba, unsigned char *out)
     return fread(out, 1, RAW_SECTOR, sDisc) == RAW_SECTOR;
 }
 
+int CdReadSectorsAtOnce(int lba, int count, void *out)
+{
+    unsigned char raw[RAW_SECTOR];
+    int i;
+    for (i = 0; i < count; i++) {
+        if (!CdReadRawSector(lba + i, raw)) {
+            return 0;
+        }
+        memcpy((unsigned char *)out + i * 2048, raw + 24, 2048); /* (a mode 2 form 1 sector's data) */
+    }
+    return 1;
+}
+
 static u_char DriveStatus(void)
 {
     u_char status = 0x02; /* the motor turns */

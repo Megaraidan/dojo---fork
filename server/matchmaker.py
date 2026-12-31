@@ -19,7 +19,7 @@ pull it ("WATCH <match id> <field>") to run the same fight themselves a moment b
 players how much of the log has come; SPECTATE and SPECEND tell those in line a match began and ended.
 
 Player -> server                          Server -> player
-  HELLO <protocol> <disc> <name>            WELCOME <public ip:port>
+  HELLO <protocol> <disc> <name> [<game>]   WELCOME <public ip:port>
   PING                                      PONG
   QUICK                                     QUEUED <players online>
   CREATE                                    ROOM <code>
@@ -33,6 +33,10 @@ Player -> server                          Server -> player
                                             are queued again, and not paired with each other for a while)
   WATCH <match id> <field>                  SPECEND <match id> <fields>
   (BBSP packets)                            SPACK <match id> <fields>, (BBSP packets)
+
+<game> tells one version of the game from another (Dojo sends it from 0.1.18): two can only play each other if
+theirs are the same, so quick play pairs by it, each has its own public hill, and a room or private hill turns the
+other away with the reason. Older versions send none, and meet each other.
 
 <kept> is the king's fighter in hexadecimal (0: the king chooses), sent only in hill matches; <sides> are the
 AFK players' sides as bits (1 the king, 2 the challenger).
@@ -54,6 +58,7 @@ ROOM_LETTERS = string.ascii_uppercase
 SPECTATE_HEADER = struct.Struct('<4sIIHHI')   # magic, match id, first field, count, ticks, total
 SPECTATE_BATCH = 120                         # fields a packet carries
 ENDED_LOG_SECONDS = 60.0                     # how long a finished match can still be watched
+OTHER_VERSION = 'ERROR That %s is on another version of the game (or another disc): update both.'
 
 
 class Client:
@@ -61,9 +66,15 @@ class Client:
         self.addr = addr
         self.name = 'Samurai'
         self.disc = ''
+        self.game = ''         # which version of the game, '' from one too old to say
         self.seen = time.monotonic()
         self.where = None      # None, 'quick', ('room', code), ('hill', code)
         self.match = None
+
+    @property
+    def kind(self):
+        """What two players must have the same to play each other."""
+        return self.disc, self.game
 
 
 class Match:
@@ -79,13 +90,18 @@ class Match:
 
 
 class Hill:
-    def __init__(self, code):
+    def __init__(self, code, kind):
         self.code = code        # '' for the public hill
+        self.kind = kind        # its players' Client.kind
         self.queue = []         # clients waiting, first in line first
         self.king = None
         self.streak = 0
         self.kept = 0           # the king's fighter as their last match left it, or 0
         self.match = None
+
+    @property
+    def key(self):
+        return self.code or self.kind
 
     def crown(self, client):
         """A new king (or none): one who chooses their fighter, with no wins yet."""
@@ -97,7 +113,7 @@ class Matchmaker(asyncio.DatagramProtocol):
         self.clients = {}
         self.quick = []
         self.rooms = {}
-        self.hills = {'': Hill('')}
+        self.hills = {}         # code -> Hill; the public ones (one a kind of game) by their kind
         self.matches = {}
         self.ended = {}         # match id -> Match, finished but still watchable
         self.next_id = random.randint(1, 1 << 20)
@@ -212,6 +228,7 @@ class Matchmaker(asyncio.DatagramProtocol):
             return
         client = self.clients.get(addr) or Client(addr)
         client.disc = args[1]
+        client.game = args[3] if len(args) > 3 else ''
         client.name = ''.join(c for c in args[2] if c.isalnum() or c in '_-')[:20] or 'Samurai'
         client.seen = time.monotonic()
         self.clients[addr] = client
@@ -236,7 +253,7 @@ class Matchmaker(asyncio.DatagramProtocol):
         self.queue_quick(client)
 
     def queue_quick(self, client, front=False):
-        partner = next((c for c in self.quick if c.disc == client.disc and not self.kept_apart(c, client)), None)
+        partner = next((c for c in self.quick if c.kind == client.kind and not self.kept_apart(c, client)), None)
         if partner:
             self.quick.remove(partner)
             partner.where = None
@@ -287,6 +304,9 @@ class Matchmaker(asyncio.DatagramProtocol):
         if owner.disc != client.disc:
             self.send(client, 'ERROR That room is for another disc.')
             return
+        if owner.game != client.game:
+            self.send(client, OTHER_VERSION % 'room')
+            return
         self.leave(client)
         del self.rooms[code]
         owner.where = None
@@ -296,10 +316,14 @@ class Matchmaker(asyncio.DatagramProtocol):
         code = (args[0] if args else '-').upper()
         code = '' if code == '-' else code
         self.leave(client)
-        hill = self.hills.get(code)
+        key = code or client.kind
+        hill = self.hills.get(key)
         if hill is None:
-            hill = self.hills[code] = Hill(code)
-        client.where = ('hill', code)
+            hill = self.hills[key] = Hill(code, client.kind)
+        elif hill.kind != client.kind:
+            self.send(client, OTHER_VERSION % 'hill')
+            return
+        client.where = ('hill', key)
         hill.queue.append(client)
         self.schedule_hill(hill)
         self.announce_hill(hill)
@@ -340,8 +364,7 @@ class Matchmaker(asyncio.DatagramProtocol):
         for player in gone:
             player.where = None   # off the hill: not queued again, and no longer king
         self.end_match(match, stays[0] if stays else None, counted=False)
-        if hill.code and not hill.queue and hill.king is None and hill.match is None:
-            self.hills.pop(hill.code, None)
+        self.drop_empty(hill)
 
     # -- matches -------------------------------------------------------------------------------------------
 
@@ -385,10 +408,10 @@ class Matchmaker(asyncio.DatagramProtocol):
                 hill.kept = kept
             if counted:
                 hill.streak += 1
-            winner.where = ('hill', hill.code)
-        if loser is not None and loser.addr in self.clients and loser.where == ('hill', hill.code):
+            winner.where = ('hill', hill.key)
+        if loser is not None and loser.addr in self.clients and loser.where == ('hill', hill.key):
             hill.queue.append(loser)   # winner stays on; the loser waits again at the back of the line
-        if hill.king is not None and hill.king not in (winner,) and hill.king.where != ('hill', hill.code):
+        if hill.king is not None and hill.king not in (winner,) and hill.king.where != ('hill', hill.key):
             hill.crown(None)
         self.schedule_hill(hill)
         self.announce_hill(hill)
@@ -401,6 +424,10 @@ class Matchmaker(asyncio.DatagramProtocol):
         if hill.king is not None and hill.queue:
             challenger = hill.queue.pop(0)
             self.start_match([hill.king, challenger], 'hill', hill)
+
+    def drop_empty(self, hill):
+        if not hill.queue and hill.king is None and hill.match is None:
+            self.hills.pop(hill.key, None)
 
     def announce_hill(self, hill):
         king = hill.king.name if hill.king else '-'
@@ -433,8 +460,7 @@ class Matchmaker(asyncio.DatagramProtocol):
                     hill.crown(None)
                 self.schedule_hill(hill)
                 self.announce_hill(hill)
-                if hill.code and not hill.queue and hill.king is None and hill.match is None:
-                    del self.hills[hill.code]
+                self.drop_empty(hill)
 
     async def sweep(self):
         """Forgets players who stopped talking."""

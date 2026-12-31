@@ -5,6 +5,8 @@
 
 #include <stdint.h>
 
+/* The game's source this program was built from (CMakeLists.txt): players with another's can't meet. */
+uint64_t SharedGameIdentity(void);
 /* What the starting state of a match is, for the players to compare before one: the game's source this program was
  * built from (CMakeLists.txt), what that game has loaded from the disc by then, and SharedStateHash. */
 uint64_t SharedStartHash(const uint8_t *state);
