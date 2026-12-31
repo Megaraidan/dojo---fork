@@ -365,8 +365,12 @@ void CdVerticalBlank(void)
 #define ST_SECTOR_OFFSET 2
 #define ST_SECTOR_SIZE   3
 #define ST_FRAME_NO      4
-#define SUBMODE_AUDIO    0x04
-#define SUBMODE_DATA     0x08
+/* Sector submode bits as they appear in this stream: the interleaved audio sectors are
+ * Form 2 (0x20 set), the video sectors are not. The ending movies' video sectors carry
+ * submode 0x42, which the old data test (0x08) rejected, so their ring never completed
+ * and playback hung on a black screen. */
+#define SUBMODE_AUDIO    0x20
+#define SUBMODE_DATA     0x40
 #define STREAM_POLL_LINES 16 /* about what a poll of an empty ring takes the console */
 
 static struct {
