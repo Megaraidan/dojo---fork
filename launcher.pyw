@@ -13,6 +13,7 @@ when that names a newer version it downloads it, checks it, and (after the launc
 a small script puts the new files in place and opens the new launcher. Play then rebuilds the game.
 """
 
+import copy
 import hashlib
 import json
 import os
@@ -282,24 +283,30 @@ def default_name():
 # The game's options, in the order and with the defaults of port/src/settings.c.
 DEFAULTS = {
     "aspect": "auto", "name": default_name(), "server": "dojo-matchmaker.fly.dev:7777",
-    "fps": 0, "scale": 4, "software": 0, "fullscreen": 0, "vsync": 0, "volume": 100, "show_fps": 0,
+    "fps": 0, "scale": 4, "renderer": "auto", "fullscreen": 0, "vsync": 0, "volume": 100, "show_fps": 0,
     "analog_stick": 0, "p2p_port": 7778, "watch_hill": 1, "offline": 0, "stick_deadzone": 50, "rumble": 100,
     "dualsense_haptics": 1, "keyboard_player": 1, "online_delay": -1, "quick_ping_limit": 0,
     "online_first_to": 0, "fix_original_bugs": 0, "extras": 0, "japanese_blood": 0,
-    "downsample": "off", "crt": "off", "crt_curvature": 0,
+    "downsample": "off", "crt": "off", "crt_curvature": 0, "char_select_layout": "mode1",
+    "jukebox_enabled": 0, "jukebox_volume": 80, "jukebox_shuffle": 0,
 }
 
 
 def load_ini():
     values = dict(DEFAULTS)
+    seen, legacy_software = set(), None # the old boolean key, until the file is next saved
     try:
         with open(INI, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if "=" not in line or line.lstrip().startswith(";"):
                     continue
                 key, value = (part.strip() for part in line.split("=", 1))
+                if key == "software":
+                    legacy_software = value
+                    continue
                 if key not in values or not value:
                     continue
+                seen.add(key)
                 if isinstance(DEFAULTS[key], int):
                     try:
                         values[key] = int(value)
@@ -309,6 +316,8 @@ def load_ini():
                     values[key] = value.split()[0]
     except OSError:
         pass
+    if "renderer" not in seen and legacy_software is not None:
+        values["renderer"] = "software" if legacy_software.strip() == "1" else "auto"
     return values
 
 
@@ -325,16 +334,239 @@ def save_ini(values):
     os.makedirs(os.path.dirname(INI), exist_ok=True)
     lines = ["; Dojo: the options menu (F1) writes this file.\n"]
     lines += ["%s = %s\n" % (key, values[key]) for key in DEFAULTS]
+    # The old boolean key, for older builds that only know it (1 exactly when software is chosen).
+    lines.append("software = %s\n" % (1 if values.get("renderer") == "software" else 0))
     # The game's own settings the launcher doesn't show (the controls page's bindings and gamepads) stay.
     try:
         with open(INI, encoding="utf-8", errors="replace") as f:
             lines += [line if line.endswith("\n") else line + "\n" for line in f
                       if "=" in line and not line.lstrip().startswith(";")
-                      and line.split("=", 1)[0].strip() not in DEFAULTS]
+                      and line.split("=", 1)[0].strip() not in DEFAULTS
+                      and line.split("=", 1)[0].strip() != "software"]
     except OSError:
         pass
     with open(INI, "w", encoding="utf-8") as f:
         f.writelines(lines)
+
+
+# -- the jukebox (port/src/jukebox.c): music/jukebox.ini assignments + the tracks/ library ----------------------
+# The game reads <music root>/jukebox.ini and loads it once at start; any F1 jukebox change rewrites it
+# wholesale from the game's memory. The launcher therefore edits it only while the game is closed (its
+# controls lock while the game runs), writes per-section in place like save_controls does for dojo.ini,
+# and reloads on focus/game-exit when the file's stamp changed -- the same sync pattern as dojo.ini above.
+
+JB_STAGE_IDS = [17, 24, 25, 14, 16, 19, 12, 15, 18, 10, 20, 11, 13, 21]
+JB_STAGE_NAMES = ["Yagura Point", "Yahiro Road", "Underground Grotto", "Bamboo Thicket",
+                  "Cherry Blossom Grove", "Dozaemon Moat", "Executioner's Cove", "Meikyokan",
+                  "Deserted Castle", "Castle Grounds", "Dojo", "Helipad", "Graveyard", "Warriors Dwelling"]
+JB_SCREEN_SECTIONS = (["menu", "select", "select_story", "select_vs", "select_practice", "select_slash",
+                       "select_link"] + ["stage_%d" % i for i in JB_STAGE_IDS])
+JB_SCREEN_NAMES = (["Menu", "Select (all modes)", "Select (Story)", "Select (VS)", "Select (Practice)",
+                    "Select (Slash)", "Select (Link)"] +
+                   ["Stage %d: %s" % pair for pair in zip(JB_STAGE_IDS, JB_STAGE_NAMES)])
+JB_GAMEMODE_SECTIONS = ["general", "mode_story", "mode_vs", "mode_practice", "mode_slash", "mode_link"]
+JB_GAMEMODE_NAMES = ["General (Play Everywhere)", "Mode: Story", "Mode: VS", "Mode: Practice",
+                     "Mode: Slash", "Mode: Link"]
+JB_TARGET_SECTIONS = JB_SCREEN_SECTIONS + JB_GAMEMODE_SECTIONS
+JB_TARGET_NAMES = dict(zip(JB_SCREEN_SECTIONS, JB_SCREEN_NAMES))
+JB_TARGET_NAMES.update(dict(zip(JB_GAMEMODE_SECTIONS, JB_GAMEMODE_NAMES)))
+JB_AUDIO_EXTS = (".mp3", ".ogg", ".wav")
+JB_MASTER_KEYS = ("custom_mode", "muted", "play_through_none")
+JB_TARGET_KEYS = ("state", "order", "repeat", "restart")
+JB_STATES = ("unset", "custom", "vanilla", "mute")
+JB_STATE_LABELS = {"unset": "Folder default", "custom": "Custom", "vanilla": "Vanilla", "mute": "Mute"}
+JB_ORDER_LABELS = {"sequential": "Sequential", "shuffle": "Shuffle"}
+JB_REPEAT_LABELS = {"one": "Repeat One", "all": "Repeat All", "through": "Play Through"}
+JB_RESTART_LABELS = {0: "Resume", 1: "Restart track"}
+
+
+def music_dir():
+    """The music folder the launched game (build/dojo.exe) reads: build/music when it exists (the exe
+    prefers it), else the music/ beside the launcher -- never build/music created from nothing, which
+    would shadow the root library forever. A manually run build-release/dojo.exe instead uses its own
+    build-release/music, which this launcher does not touch (noted on the Jukebox tab)."""
+    if not WINDOWS:
+        return str(PATHS.data / "music")   # where the game is told to look (dojo_paths.py, game_env)
+    exe_music = os.path.join(BUILD_DIR, "music")
+    if os.path.isdir(exe_music):
+        return exe_music
+    return os.path.join(PORT_DIR, "music")
+
+
+def jukebox_ini_path(root=None):
+    return os.path.join(root or music_dir(), "jukebox.ini")
+
+
+def jukebox_stamp(path=None):
+    """When jukebox.ini last changed, to notice the game (or an external edit) changing it."""
+    try:
+        st = os.stat(path or jukebox_ini_path())
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def scan_jukebox_library(root=None):
+    """{playlist: [track ids]} from tracks/<playlist>/, mirroring the game's worker scan: audio
+    extensions only (case-insensitive), sorted, empty playlists dropped, track ids longer than the
+    game's 255 stopped at, ids formatted tracks/<playlist>/<file>."""
+    root = root or music_dir()
+    tracks_dir = os.path.join(root, "tracks")
+    by_playlist = {}
+    try:
+        folders = sorted(os.listdir(tracks_dir))
+    except OSError:
+        return by_playlist
+    for name in folders:
+        folder = os.path.join(tracks_dir, name)
+        if not os.path.isdir(folder):
+            continue
+        try:
+            files = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        ids = []
+        for fn in files:
+            if os.path.splitext(fn)[1].lower() in JB_AUDIO_EXTS and \
+                    os.path.isfile(os.path.join(folder, fn)):
+                tid = "tracks/%s/%s" % (name, fn)
+                if len(tid) <= 255:
+                    ids.append(tid)
+        if ids:
+            by_playlist[name] = ids
+    return by_playlist
+
+
+def default_jukebox_model():
+    return {"master": {"custom_mode": "screen", "muted": 0, "play_through_none": 0},
+            "targets": {s: {"state": "unset", "order": "sequential", "repeat": "one", "restart": 0,
+                            "tracks": []} for s in JB_TARGET_SECTIONS}}
+
+
+def load_jukebox_model(path=None):
+    """music/jukebox.ini as the launcher edits it. Unknown keys/sections are ignored here (they are
+    preserved verbatim by save_jukebox_sections); defaults mirror the game's zero-initialised state.
+    Duplicate track lines collapse to the first (the game would keep both; the UI cannot show both)."""
+    model = default_jukebox_model()
+    try:
+        with open(path or jukebox_ini_path(), encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return model
+    section = None
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith((";", "#")):
+            continue
+        if stripped.startswith("[") and "]" in stripped:
+            section = stripped[1:stripped.index("]")].strip()
+            continue
+        if "=" not in raw:
+            continue
+        key, value = (part.strip() for part in raw.split("=", 1))
+        if section == "master":
+            if key == "custom_mode":
+                model["master"]["custom_mode"] = "gamemode" if value == "gamemode" else "screen"
+            elif key in ("muted", "play_through_none"):
+                try:
+                    model["master"][key] = 1 if int(value) else 0
+                except ValueError:
+                    pass
+        elif section in model["targets"]:
+            t = model["targets"][section]
+            if key == "state":
+                t["state"] = value if value in JB_STATES else "unset"
+            elif key == "order":
+                t["order"] = "shuffle" if value == "shuffle" else "sequential"
+            elif key == "repeat":
+                t["repeat"] = value if value in ("one", "all", "through") else "one"
+            elif key == "restart":
+                try:
+                    t["restart"] = 1 if int(value) else 0
+                except ValueError:
+                    pass
+            elif key == "track" and value and value not in t["tracks"]:
+                t["tracks"].append(value)
+    return model
+
+
+def _jb_canonical_lines(section, values):
+    keys = JB_MASTER_KEYS if section == "master" else JB_TARGET_KEYS
+    out = ["%s = %s\n" % (k, values[k]) for k in keys if k in values]
+    if "tracks" in values:
+        out += ["track = %s\n" % t for t in values["tracks"]]
+    return out
+
+
+def save_jukebox_sections(changes, path=None):
+    """Writes only the given sections' known keys (and track blocks), in place, like save_controls:
+    every other line -- comments, ordering, unknown keys and sections -- is preserved verbatim.
+    Sections the file does not have yet are appended. The write is atomic (temp file + os.replace)."""
+    path = path or jukebox_ini_path()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        lines = []
+    out = []
+    emitted = {}     # section -> known keys already written (scalar key names, plus "tracks")
+    finished = set() # sections whose missing changed keys were inserted at their end
+
+    def flush_missing(section):
+        if section is None or section in finished or section not in changes:
+            return
+        finished.add(section)
+        done = emitted.get(section, set())
+        todo = {k: v for k, v in changes[section].items()
+                if k != "tracks" and k not in done}
+        if "tracks" in changes[section] and "tracks" not in done:
+            todo["tracks"] = changes[section]["tracks"]
+        out.extend(_jb_canonical_lines(section, todo))
+
+    current = None
+    for raw in lines:
+        line = raw if raw.endswith("\n") else raw + "\n"
+        stripped = line.strip()
+        if stripped.startswith("[") and "]" in stripped:
+            flush_missing(current)
+            current = stripped[1:stripped.index("]")].strip()
+            out.append(line)
+            continue
+        if current in changes and "=" in line and not stripped.startswith((";", "#")):
+            key = line.split("=", 1)[0].strip()
+            vals = changes[current]
+            done = emitted.setdefault(current, set())
+            if key in vals:  # a scalar key being changed: replace its first line, drop duplicates
+                if key not in done:
+                    out.append("%s = %s\n" % (key, vals[key]))
+                    done.add(key)
+                continue
+            if key == "track" and "tracks" in vals:  # the track block: replace at its first line
+                if "tracks" not in done:
+                    out.extend("track = %s\n" % t for t in vals["tracks"])
+                    done.add("tracks")
+                continue
+        out.append(line)
+    flush_missing(current)
+    for section, vals in changes.items():
+        if section not in finished:
+            if out and out[-1].strip():
+                out.append("\n")
+            out.append("[%s]\n" % section)
+            out.extend(_jb_canonical_lines(section, vals))
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=directory, prefix=".jukebox-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(out)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+        raise
 
 
 # -- the controls (port/src/input.c) ---------------------------------------------------------------------------
@@ -718,6 +950,89 @@ def decomp_commit(path):
         return None
 
 
+def _touch_source_tree(root):
+    """Make restored/downloaded sources newer than existing build outputs for Ninja/CMake."""
+    source_exts = (".c", ".h", ".s", ".cpp", ".hpp")
+    for root_dir, _dirs, files in os.walk(root):
+        for fn in files:
+            if not fn.lower().endswith(source_exts):
+                continue
+            try:
+                os.utime(os.path.join(root_dir, fn), None)
+            except OSError:
+                pass
+
+
+# Delete Build removes generated outputs only; these are never candidates for removal.
+BUILD_DISC_EXTS = (".cue", ".bin", ".iso", ".chd")
+
+
+def _artifact_protected(root, path):
+    """Reason a path under `root` must not be removed, or "" if it is a generated artifact."""
+    root = os.path.abspath(root); path = os.path.abspath(path)
+    root_n = os.path.normcase(root); path_n = os.path.normcase(path)
+    try:
+        if os.path.commonpath([root_n, path_n]) != root_n or path_n == root_n:
+            return "outside Delete Build scope"
+    except ValueError:
+        return "outside Delete Build scope"
+    rel = os.path.relpath(path, root); rel_low = rel.lower(); parts = [p.lower() for p in rel.split(os.sep) if p]
+    name = parts[-1] if parts else ""
+    if not parts: return "root"
+    if rel_low == "dojo.exe": return "launcher"
+    if name in ("launcher.pyw", "launcher.json"): return "source / config"
+    if name in ("decomp", "mods", "saves", "src", "sdk", "tools", "shaders", "server") and parts[0] == name:
+        return "source / content"
+    if "saves" in parts: return "saves"
+    if name.endswith(".ini") or name in (".dojo-decomp", "recomp_launcher.json", "recomplauncher.json"):
+        return "config"
+    if name.endswith(BUILD_DISC_EXTS):
+        # CMake's own ABI probe `CMakeFiles/.../CMakeDetermineCompilerABI_C.bin` is generated, not a disc image.
+        if name.endswith(".bin") and "cmakefiles" in parts and name.startswith("cmakedeterminecompilerabi"):
+            return ""
+        return "disc image"
+    return ""
+
+
+def _remove_build_artifact(root, path, stats):
+    """Remove generated `path`, recursively preserving protected files; verify it stays inside `root`."""
+    root = os.path.abspath(root); path = os.path.abspath(path)
+    try:
+        if not os.path.lexists(path): return
+    except OSError as e:
+        stats["failed"].append("%s: %s" % (path, e)); return
+    rel = os.path.relpath(path, root); rel_display = rel
+    reason = _artifact_protected(root, path)
+    if reason:
+        stats["preserved"].append("%s (%s)" % (rel_display, reason)); return
+    try:
+        if os.path.islink(path) or os.path.isfile(path):
+            try:
+                os.remove(path)
+            except OSError:
+                os.chmod(path, 0o666); os.remove(path)
+            stats["removed"].append(rel_display); return
+        if os.path.isdir(path):
+            for name in os.listdir(path):
+                _remove_build_artifact(root, os.path.join(path, name), stats)
+            try:
+                os.rmdir(path)
+                stats["removed"].append(rel_display + os.sep)
+            except OSError as e:
+                try:
+                    if os.listdir(path):
+                        stats["preserved"].append(rel_display + os.sep + " (protected contents remain)")
+                    else:
+                        stats["failed"].append("%s: %s" % (rel_display, e))
+                except OSError:
+                    stats["failed"].append("%s: %s" % (rel_display, e))
+            return
+        # Special files / sockets / FIFOs are generated artifacts, but os.remove is enough.
+        os.remove(path); stats["removed"].append(rel_display)
+    except OSError as e:
+        stats["failed"].append("%s: %s" % (rel_display, e))
+
+
 def build_env():
     """The environment the build runs in: only the bundled tools (on Linux, but the shell and Python)."""
     env = PATHS.game_env()
@@ -839,6 +1154,524 @@ def headless_disc(path):
     return disc
 
 
+# --- Mods: apply .patch/.diff files from <PORT_DIR>/mods/<ModName>/ onto DECOMP_DIR ---------------------
+
+MODS_DIR = os.path.join(PORT_DIR, "mods")
+VANILLA_DIR = os.path.join(MODS_DIR, "vanilla")  # untouched originals the mods reset from; not itself a mod
+VANILLA_MANIFEST = os.path.join(VANILLA_DIR, "manifest.json")
+# No scratch backup store: mods/vanilla is the permanent originals (see VANILLA_DIR).
+
+STATUS_NOT_INSTALLED = "Not Installed"
+STATUS_PENDING_INSTALL = "Pending Install"
+STATUS_ENABLED_INSTALLED = "Enabled / Installed"
+STATUS_NEEDS_REMOD = "Needs Re-mod"
+
+FORBIDDEN_TARGETS = (".cue", ".bin", ".iso", ".chd", ".ini")
+SOURCE_GUARD_PREFIX = "saves"
+
+
+def list_mods():
+    """[(name, [patch files])] for each mods/<name>/ containing .patch or .diff. Never touches disc/saves."""
+    out = []
+    try:
+        entries = sorted(os.listdir(MODS_DIR))
+    except OSError:
+        return out
+    for name in entries:
+        if name.lower() == "vanilla":
+            continue  # mods/vanilla holds the untouched originals (no patches, by design); never list it as a mod
+        folder = os.path.join(MODS_DIR, name)
+        if not os.path.isdir(folder):
+            continue
+        patches = []
+        try:
+            patch_entries = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for fn in patch_entries:
+            low = fn.lower()
+            if low.endswith(".patch") or low.endswith(".diff"):
+                patches.append(os.path.join(folder, fn))
+        if patches:
+            out.append((name, patches))
+    return out
+
+
+def enabled_mods():
+    return list(read_config().get("enabled_mods", []) or [])
+
+
+def set_enabled_mods(names):
+    write_config(enabled_mods=list(names))
+
+
+def applied_mods():
+    return list(read_config().get("applied_mods", []) or [])
+
+
+def set_applied_mods(names):
+    write_config(applied_mods=list(names))
+
+
+def mod_status(name, enabled=None, applied=None):
+    enabled_set = set(enabled_mods() if enabled is None else enabled)
+    applied_set = set(applied_mods() if applied is None else applied)
+    if name in applied_set:
+        if name in enabled_set:
+            return STATUS_ENABLED_INSTALLED
+        return STATUS_NEEDS_REMOD
+    if name in enabled_set:
+        return STATUS_PENDING_INSTALL
+    return STATUS_NOT_INSTALLED
+
+
+def _norm_target(raw, decomp):
+    """Resolve a diff header path to a file inside decomp. Returns None if it escapes or is forbidden."""
+    p = raw.strip().strip('"').replace("\\", "/")
+    if p.startswith("a/") or p.startswith("b/"):
+        p = p[2:]
+    for prefix in ("decomp/", "./"):
+        if p.startswith(prefix):
+            p = p[len(prefix):]
+    if p in ("/dev/null", "") or p.endswith("/"):
+        return None
+    lower = p.lower()
+    parts = [part.lower() for part in p.split("/") if part not in ("", ".")]
+    if lower.endswith(FORBIDDEN_TARGETS):
+        return None
+    if any(part == SOURCE_GUARD_PREFIX for part in parts):
+        return None
+    if os.path.isabs(raw.strip()) or re.match(r"^[a-zA-Z]:", p):
+        return None
+    full = os.path.normpath(os.path.join(decomp, p))
+    root = os.path.normpath(decomp)
+    try:
+        inside = os.path.commonpath([os.path.normcase(os.path.abspath(full)),
+                                     os.path.normcase(os.path.abspath(root))]) == os.path.normcase(os.path.abspath(root))
+    except ValueError:
+        inside = False
+    if not inside or os.path.normcase(os.path.abspath(full)) == os.path.normcase(os.path.abspath(root)):
+        return None
+    return full
+
+
+def _find_sequence(haystack, needle, near=0):
+    """First exact sequence match, preferring the match closest to `near`; -1 when absent."""
+    if not needle:
+        return -1
+    n = len(needle)
+    matches = [i for i in range(0, len(haystack) - n + 1) if haystack[i:i + n] == needle]
+    if not matches:
+        return -1
+    return min(matches, key=lambda i: (abs(i - near), i))
+
+
+def _sequence_present(haystack, needle):
+    return bool(needle) and _find_sequence(haystack, needle, 0) >= 0
+
+
+def _shared_prefix(old, new):
+    count = 0
+    for a, b in zip(old, new):
+        if a != b:
+            break
+        count += 1
+    return count
+
+
+def _shared_suffix(old, new):
+    count = 0
+    limit = min(len(old), len(new)) - _shared_prefix(old, new)
+    while count < limit and old[len(old) - 1 - count] == new[len(new) - 1 - count]:
+        count += 1
+    return count
+
+
+def _find_trimmed(out, old, new, near):
+    """Find a hunk with cleanly removable leading/trailing shared context; return (at, consume, replacement)."""
+    if not old or not new:
+        return None
+    lead_limit = _shared_prefix(old, new)
+    suffix_limit = _shared_suffix(old, new)
+    combinations = []
+    for lead in range(0, lead_limit + 1):
+        for trail in range(0, suffix_limit + 1):
+            if lead == 0 and trail == 0:
+                continue
+            old_end = len(old) - trail if trail else len(old)
+            new_end = len(new) - trail if trail else len(new)
+            if old_end < lead or new_end < lead:
+                continue
+            old_core = old[lead:old_end]
+            new_core = new[lead:new_end]
+            if old_core == old and new_core == new:
+                continue
+            prefix = old[:lead]
+            suffix = old[len(old) - trail:] if trail else []
+            if not old_core:
+                pattern = prefix + suffix
+                if not pattern:
+                    continue
+                found = _find_sequence(out, pattern, near + lead)
+                if found < 0:
+                    continue
+                at = found + lead
+                if _sequence_present(out, new):
+                    continue
+                combinations.append((lead + trail, at, 0, new_core, lead + trail))
+                continue
+            found = _find_sequence(out, old_core, near + lead)
+            if found < 0:
+                continue
+            combinations.append((lead + trail, found, len(old_core), new_core, lead + trail))
+    if not combinations:
+        return None
+    # Prefer matching with as much original context as possible; then prefer the closest location.
+    combinations.sort(key=lambda item: (-item[0], abs(item[1] - near), item[1]))
+    _trimmed, at, consume, replacement, _order = combinations[0]
+    return at, consume, replacement
+
+
+def _apply_hunks(lines, hunks):
+    """Apply unified-diff hunks with context matching independent of @@ line numbers.
+
+    Exact matches are preferred, then already-applied hunks, then hunks with cleanly trimmed
+    leading/trailing context. Searches the whole file, recalculates offsets, and fails only when
+    the hunk's required lines are no longer present. Pure insertions are placed at their anchor.
+    Returns (ok, new_lines, message).
+    """
+    out = list(lines)
+    offset = 0
+    for h in hunks:
+        old = list(h.get("old") or [])
+        new = list(h.get("new") or [])
+        old_start = int(h.get("old_start", 1) or 1)
+        requested = max(0, old_start - 1 + offset)
+        if old == new:
+            continue
+        if _sequence_present(out, new):
+            continue
+        if not old:
+            if not new:
+                continue
+            at = min(len(out), max(0, old_start - 1 + offset))
+            # If an insertion's `new` already exists anywhere, _sequence_present skipped it above.
+            out[at:at] = new
+            offset += len(new)
+            continue
+        found = _find_sequence(out, old, requested)
+        if found >= 0:
+            out[found:found + len(old)] = new
+            offset += len(new) - len(old)
+            continue
+        # A hunk may already have some inserted lines or have a shifted start. Check `new`
+        # (with shared leading/trailing context removed) before declaring the required C logic gone.
+        trimmed = _find_trimmed(out, old, new, requested)
+        if trimmed is not None:
+            at, consume, replacement = trimmed
+            out[at:at + consume] = replacement
+            offset += len(replacement) - consume
+            continue
+        # If only `new`'s core was inserted while shared context differs, accept an already-applied core.
+        shared_prefix = _shared_prefix(old, new)
+        shared_suffix = _shared_suffix(old, new)
+        new_end = len(new) - shared_suffix if shared_suffix else len(new)
+        new_core = new[shared_prefix:new_end]
+        if new_core and _sequence_present(out, new_core):
+            continue
+        return False, out, "hunk @@ -%d,%d +%d,%d @@ did not match; required C logic was removed or rewritten" % (
+            h.get("old_start", 0), h.get("old_count", len(old)),
+            h.get("new_start", 0), h.get("new_count", len(new)))
+    return True, out, ""
+
+
+def _parse_unified_diff(text):
+    """Yield (target, hunks). Minimal unified-diff parser (no git needed)."""
+    lines = text.splitlines()
+    i = 0
+    n = len(lines)
+    target = None
+    hunks = []
+    current = None
+    while i < n:
+        line = lines[i]
+        if line.startswith("--- "):
+            if current is not None:
+                hunks.append(current)
+                current = None
+            if target is not None:
+                yield target, hunks
+                hunks = []
+            target = None
+            i += 1
+            continue
+        if line.startswith("+++ "):
+            raw = line[4:].strip()
+            if raw != "/dev/null":
+                target = raw
+            i += 1
+            continue
+        if line.startswith("@@"):
+            m = re.match(r"@@\s*-(\d+)(?:,(\d+))?\s*\+(\d+)(?:,(\d+))?\s*@@", line)
+            if current is not None:
+                hunks.append(current)
+            if m:
+                current = {
+                    "old_start": int(m.group(1)),
+                    "old_count": int(m.group(2) or "1"),
+                    "new_start": int(m.group(3)),
+                    "new_count": int(m.group(4) or "1"),
+                    "old": [], "new": [], "old_tags": [], "new_tags": [],
+                }
+            else:
+                current = None
+            i += 1
+            continue
+        if current is not None and (line.startswith(" ") or line.startswith("-") or line.startswith("+")):
+            tag = line[0]
+            payload = line[1:]
+            if tag == " ":
+                current["old"].append(payload)
+                current["new"].append(payload)
+                current["old_tags"].append(" ")
+                current["new_tags"].append(" ")
+            elif tag == "-":
+                current["old"].append(payload)
+                current["old_tags"].append("-")
+            else:
+                current["new"].append(payload)
+                current["new_tags"].append("+")
+            i += 1
+            continue
+        if line.startswith("\\ No newline at end of file"):
+            i += 1
+            continue
+        i += 1
+    if current is not None:
+        hunks.append(current)
+    if target is not None:
+        yield target, hunks
+
+
+def _repair_literal_newline_corruption(decomp, log=None):
+    """Recover source written by an older patch applier that emitted literal `\\n` text.
+
+    Only source files with no real line breaks and containing the two-character
+    sequence `\\n` are rewritten; no other source content is changed.
+    """
+    repaired = []
+    source_exts = (".c", ".h", ".s")
+    try:
+        root = os.path.abspath(decomp)
+        for root_dir, _dirs, files in os.walk(root):
+            for fn in files:
+                if not fn.lower().endswith(source_exts):
+                    continue
+                target = os.path.join(root_dir, fn)
+                try:
+                    with open(target, encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                except OSError:
+                    continue
+                if "\n" in text or "\r" in text or "\\n" not in text:
+                    continue
+                try:
+                    with open(target, "w", encoding="utf-8") as f:
+                        f.write(text.replace("\\n", "\n"))
+                    repaired.append(os.path.relpath(target, root))
+                except OSError as e:
+                    if log:
+                        log("repair failed %s: %s" % (os.path.relpath(target, root), e))
+    except OSError:
+        pass
+    return repaired
+
+
+def vanilla_files():
+    """The files mods/vanilla has the originals of."""
+    try:
+        with open(VANILLA_MANIFEST, encoding="utf-8") as f:
+            return set(json.load(f))
+    except (OSError, ValueError):
+        return set()
+
+
+def restore_clean(decomp, log=None):
+    """Restore the mod-touched source files from mods/vanilla (the untouched
+    originals, hash-checked against its manifest) so mods can be re-applied
+    from a clean baseline. Source only; mods/vanilla itself is never written."""
+    if decomp_commit(decomp) != DECOMP_COMMIT:
+        # Somebody's own checkout, or another version: writing the originals over it would lose their work.
+        if log:
+            log("%s isn't the source this launcher downloaded, so mods leave it alone." % decomp)
+        return []
+    restored = _repair_literal_newline_corruption(decomp, log)
+    decomp = os.path.abspath(decomp)
+    try:
+        with open(VANILLA_MANIFEST, encoding="utf-8") as f:
+            hashes = json.load(f)
+    except (OSError, ValueError) as e:
+        if log:
+            log("vanilla manifest unreadable (%s); cannot restore clean source" % e)
+        return restored
+    for rel, want in hashes.items():
+        src = os.path.join(VANILLA_DIR, rel.replace("/", os.sep))
+        dst = os.path.join(decomp, rel.replace("/", os.sep))
+        try:
+            with open(src, "rb") as f:
+                original = f.read().replace(b"\r\n", b"\n")   # (git on Windows may have checked it out with CRLF)
+            if hashlib.sha256(original).hexdigest() != want:
+                if log:
+                    log("vanilla original mismatch (edited?): %s" % rel)
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as f:   # newer than any patched output, so it's compiled again
+                f.write(original)
+            restored.append(rel)
+        except OSError as e:
+            if log:
+                log("restore failed %s: %s" % (rel, e))
+    return restored
+
+
+def _failed(messages, log, msg):
+    messages.append(msg)
+    return messages
+
+
+def apply_enabled_mods(decomp, log=None):
+    """Restore pristine, then apply currently-enabled patches. Returns (ok, messages).
+
+    A failed hunk restores the clean baseline instead of leaving a half-patched tree.
+    Disc images, saves, ini files and paths outside decomp are never touched.
+    """
+    decomp = os.path.abspath(decomp)
+    msgs = []
+    if decomp_commit(decomp) != DECOMP_COMMIT:
+        msg = "Mods need the source this launcher downloads (Game tab), not %s." % decomp
+        if log:
+            log(msg)
+        return False, [msg]
+    restored = restore_clean(decomp, log)
+    missing = sorted(vanilla_files() - set(restored))
+    if missing or not restored:
+        msg = "The clean source couldn't be put back (%s); no mods were applied." % (", ".join(missing) or "no originals")
+        if log:
+            log(msg)
+        return False, [msg]
+    if restored:
+        msgs.append("restored %d file(s) to clean baseline" % len(restored))
+    enabled = sorted(set(enabled_mods()))
+    enabled_set = set(enabled)
+    mods = dict(list_mods())
+    failed = False
+    for name in enabled:
+        # Bosses Select includes the complete Katze Select baseline; don't replay a
+        # narrower Katze diff over its larger, already-satisfied replacement.
+        if name == "Katze Select" and "Bosses Select" in enabled_set:
+            msgs.append("Katze Select: already included in Bosses Select")
+            continue
+        patches = list(mods.get(name, []))
+        if not patches:
+            msgs.append("%s: no .patch or .diff files found (not applied)" % name)
+            failed = True
+            continue
+        # Cleanly compose this mod with the larger patches. The conditional streams
+        # contain exactly the remaining hunks for an already-applied baseline.
+        if name == "Opposite Costume Toggle":
+            mod_folder = os.path.dirname(patches[0])
+            variant = None
+            if "Bosses Select" in enabled_set:
+                variant = "opposite_costume_bosses.txt"
+            elif "Katze Select" in enabled_set:
+                variant = "opposite_costume_katze.txt"
+            if variant:
+                variant_path = os.path.join(mod_folder, variant)
+                if os.path.isfile(variant_path):
+                    patches = [variant_path]
+        if name == "Character Select Layouts" and "Bosses Select" in enabled_set:
+            variant_path = os.path.join(os.path.dirname(patches[0]), "char_select_layouts_bosses.txt")
+            if os.path.isfile(variant_path):
+                patches = [variant_path]
+        for patch_path in patches:
+            try:
+                with open(patch_path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError as e:
+                msgs.append("%s: cannot read %s: %s" % (name, patch_path, e))
+                failed = True
+                continue
+            for raw_target, hunks in _parse_unified_diff(text):
+                target = _norm_target(raw_target, decomp)
+                if target is None:
+                    msgs.append("%s: skipped forbidden or unsafe target %r" % (name, raw_target))
+                    continue
+                rel = os.path.relpath(target, decomp)
+                try:
+                    if os.path.isfile(target):
+                        existing = Path(target).read_text(encoding="utf-8", errors="replace").splitlines()
+                    else:
+                        existing = []
+                except OSError as e:
+                    msgs.append("%s: cannot read %s: %s" % (name, rel, e))
+                    failed = True
+                    continue
+                ok, new_lines, why = _apply_hunks(existing, hunks)
+                if not ok:
+                    msgs.append("%s: %s: %s" % (name, rel, why))
+                    failed = True
+                    continue
+                try:
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with open(target, "w", encoding="utf-8") as f:
+                        f.write("\n".join(new_lines) + ("\n" if new_lines else ""))
+                    msgs.append("%s: patched %s" % (name, rel))
+                except OSError as e:
+                    msgs.append("%s: cannot write %s: %s" % (name, rel, e))
+                    failed = True
+    if failed:
+        msgs.append("mods: restoring clean baseline; no half-patched files were left")
+        restore_clean(decomp, log)
+    if log:
+        for m in msgs:
+            log(m)
+    return (not failed), msgs
+
+
+def apply_mods_to_decomp(decomp, log=None):
+    """Restore clean source, apply enabled mods, and persist exactly which mods were applied."""
+    enabled = sorted(set(enabled_mods()))
+    ok, _messages = apply_enabled_mods(decomp, log)
+    if ok:
+        set_applied_mods(enabled)
+        write_config(built_version="")   # a source change needs a rebuild
+    else:
+        set_applied_mods([])
+        write_config(built_version="")
+    return ok
+
+
+def _process_start_diagnostic(error, command, env):
+    """Concrete diagnostics for a process that could not start, without hiding the missing file."""
+    env = env or {}
+    return "\n".join([
+        "FileNotFoundError while starting a process",
+        "errno=%r" % getattr(error, "errno", None),
+        "winerror=%r" % getattr(error, "winerror", None),
+        "filename=%r" % getattr(error, "filename", None),
+        "message=%s" % error,
+        "argv=%r" % (command,),
+        "argv0=%r" % (command[0] if command else None),
+        "argv0_exists=%s" % (os.path.isfile(command[0]) if command and command[0] else False),
+        "cwd=%r" % PORT_DIR,
+        "cwd_exists=%s" % os.path.isdir(PORT_DIR),
+        "PORT_DIR=%r" % PORT_DIR,
+        "CMAKE=%r" % CMAKE,
+        "CMAKE_exists=%s" % os.path.isfile(CMAKE),
+        "PATH=%s" % env.get("PATH", os.environ.get("PATH", "")),
+    ])
+
+
 def fetch_tools():
     """Fetches the build tools for a Linux checkout (the releases bring their own)."""
     print("progress 0.01 Downloading the build tools")
@@ -859,8 +1692,10 @@ def prepare(path):
     if disc is None:
         return 1
     config = read_config()
+    enabled = sorted(set(enabled_mods()))
+    applied = sorted(set(applied_mods()))
     select_build(disc, "Release", PATHS.decomp_path(config.get("decomp")))
-    if build_ready() and (PATHS.appimage or config.get("built_version") == DOJO_VERSION):
+    if build_ready() and (PATHS.appimage or config.get("built_version") == DOJO_VERSION) and enabled == applied:
         mark_built()
         print("progress 1 Already built")
         return 0
@@ -884,13 +1719,26 @@ def prepare(path):
         print("This system can't run the game yet: %s" % e)
         return 1
     write_config(built_version="", disc=os.path.abspath(path))   # until it has finished, it isn't built
+    # Headless `--prepare` keeps its one-command compatibility: re-mod then build. The GUI's
+    # Build button never calls this; it requires an explicit Mod first.
+    if enabled or applied:
+        def _mlog(msg):
+            print("mods: " + msg, flush=True)
+        ok = apply_mods_to_decomp(decomp, _mlog)
+        if not ok:
+            print("mods: a patch hunk failed; see messages above. Restoring clean baseline.")
+            return 1
     unmark_built()
     env = build_env()
     print("progress 0.02 Setting up the build")
     for step, (command, low, high) in enumerate([(cmake_configure("Release", decomp, disc), 0.02, 0.05),
                                                  ([CMAKE, "--build", BUILD_DIR], 0.05, 1.0)]):
-        process = ACTIVITY.spawn(command, cwd=PORT_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 text=True, errors="replace", creationflags=NO_WINDOW)
+        try:
+            process = ACTIVITY.spawn(command, cwd=PORT_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, errors="replace", creationflags=NO_WINDOW)
+        except FileNotFoundError as e:
+            print(_process_start_diagnostic(e, command, env))
+            return 1
         tail = []
         for line in process.stdout:
             line = line.rstrip()
@@ -1024,25 +1872,62 @@ class Launcher:
         self.update_button.pack(side="right", padx=6)
 
         self.tabs = ttk.Notebook(root)
-        self.tabs.pack(fill="both", expand=True, padx=12, pady=(8, 6))
         self.build_game_tab()
         self.build_settings_tab()
+        self.build_jukebox_tab()
         self.build_build_tab()
+        self.mods_tab = None
+        if list_mods():   # (the Linux packages leave them out: their source folder is fixed)
+            self.build_mods_tab()
         self.build_controls_tab()
+
+        def _tab_wheel(event):
+            # One wheel handler for the scrollable tabs, dispatched by the selected
+            # page: per-tab bind_all on <Enter> is unreliable (missed after a tab
+            # switch, and tabs override each other's global binding).
+            page = str(self.tabs.select())
+            canvas = None
+            if page == str(self.settings_page):
+                canvas = self.settings_canvas
+            elif page == str(self.jukebox_page):
+                canvas = self.jukebox_canvas
+            elif page == str(self.controls_page):
+                canvas = self.controls_canvas
+            if canvas is not None:
+                step = max(1, abs(event.delta) // 120)
+                canvas.yview_scroll(-step if event.delta > 0 else step, "units")
+
+        self.tabs.bind_all("<MouseWheel>", _tab_wheel)
         self.shown_settings = self.settings()   # dojo.ini as the tabs show it
         self.ini_stamp = ini_stamp()
         root.bind("<FocusIn>", lambda e: self.reload_settings() if e.widget is root else None, add="+")
 
         bar = ttk.Frame(root, style="Ink.TFrame", padding=(20, 6, 20, 14))
-        bar.pack(fill="x")
+        bar.pack(fill="x", side="bottom")   # reserve a bottom row; Delete Build stays reachable on smaller windows
+        self.delete_build_button = ttk.Button(bar, text="Delete Build", command=self.delete_build)
+        self.delete_build_button.pack(side="left", padx=(0, 8))   # bottom left; only removes generated outputs
         self.status = ttk.Label(bar, text="", style="Ink.TLabel")
         self.status.pack(side="left", fill="x", expand=True)
         self.play_button = ttk.Button(bar, text="Play", style="Play.TButton", command=self.play)
         self.play_button.pack(side="right")
         self.build_button = ttk.Button(bar, text="Build", command=self.build)
         self.build_button.pack(side="right", padx=8)
+        self.mod_button = ttk.Button(bar, text="Mod", command=self.apply_mods)
+        if self.mods_tab is not None:
+            self.mod_button.pack(side="right", padx=8)   # directly left of Build; order is [Mod] [Build] [Play]
+        self.tabs.pack(fill="both", expand=True, padx=12, pady=(8, 6))
 
         root.protocol("WM_DELETE_WINDOW", self.close)
+        self._geom_after = None
+
+        def _on_configure(event):
+            if event.widget is not root:
+                return
+            if self._geom_after:
+                root.after_cancel(self._geom_after)
+            self._geom_after = root.after(400, self._save_window_geometry)
+
+        root.bind("<Configure>", _on_configure)
         self.refresh_disc()
         self.refresh_decomp()
         self.check_tools()
@@ -1086,6 +1971,29 @@ class Launcher:
                 json.dump(self.config, f, indent=2)
         except OSError:
             pass
+
+    def _initial_window_geometry(self):
+        saved = str(self.config.get("window_geometry") or "").strip()
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        match = re.match(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)$", saved)
+        if match:
+            width, height, x, y = (int(v) for v in match.groups())
+            if (width >= 760 and height >= 700 and x > -width + 120 and y > -height + 40
+                    and x < screen_w - 80 and y < screen_h - 40):
+                return saved
+        width = max(760, min(1100, screen_w - 40))
+        height = max(700, min(760, screen_h - 80))
+        return "%dx%d+%d+%d" % (width, height, max(0, (screen_w - width) // 2),
+                                max(0, (screen_h - height) // 2))
+
+    def _save_window_geometry(self):
+        if self.root.state() == "zoomed":
+            self.config["window_maximized"] = True
+        else:
+            self.config["window_maximized"] = False
+            self.config["window_geometry"] = self.root.geometry()
+        self.save_config()
 
     # -- Game tab --
 
@@ -1195,15 +2103,15 @@ class Launcher:
         if hasattr(self, "play_button"):
             self.update_buttons()
 
-    def download_decomp(self, then_play=False):
+    def download_decomp(self, then_play=False, dest=None, reset=False):
         if self.busy:
             return
         self.download_then_play = then_play
-        dest = DECOMP_DIR
+        dest = os.path.abspath(dest or DECOMP_DIR)
         if PATHS.appimage:
             self.status.configure(text="The pinned game source is bundled with this AppImage.")
             return
-        if os.path.isdir(dest) and os.listdir(dest) and decomp_commit(dest) is None:
+        if not reset and os.path.isdir(dest) and os.listdir(dest) and decomp_commit(dest) is None:
             messagebox.showwarning("Dojo", "%s holds files the launcher didn't download; move them away first."
                                    % dest)
             return
@@ -1231,6 +2139,9 @@ class Launcher:
                     f.write(DECOMP_COMMIT + "\n")
                 shutil.rmtree(dest, ignore_errors=True)
                 os.replace(fresh, dest)
+                _touch_source_tree(dest)
+                if reset or enabled_mods() or applied_mods():
+                    apply_mods_to_decomp(dest, lambda m: self.events.put(("mods-log", m)))
                 self.events.put(("download-done", None))
             except Exception as e:   # network, disk or a bad archive: all reported the same way
                 self.events.put(("download-done", str(e)))
@@ -1271,8 +2182,20 @@ class Launcher:
     # -- Settings tab --
 
     def build_settings_tab(self):
-        tab = ttk.Frame(self.tabs, padding=16)
-        self.tabs.add(tab, text="  Settings  ")
+        # Scrollable: the Game section's last rows sit below a small window's fold.
+        holder = ttk.Frame(self.tabs)
+        self.tabs.add(holder, text="  Settings  ")
+        canvas = tk.Canvas(holder, background=PANEL, highlightthickness=0)
+        vbar = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        vbar.pack(side="right", fill="y")
+        tab = ttk.Frame(canvas, padding=(16, 10))
+        window = canvas.create_window((0, 0), window=tab, anchor="nw")
+        tab.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(window, width=e.width))
+        self.settings_canvas = canvas
+        self.settings_page = holder
         values = load_ini()
         self.vars = {}
         tab.columnconfigure(1, weight=1)
@@ -1280,10 +2203,10 @@ class Launcher:
 
         def section(row, col, title):
             ttk.Label(tab, text=title, style="Section.TLabel").grid(
-                row=row, column=col, columnspan=2, sticky="w", pady=(10 if row else 0, 4))
+                row=row, column=col, columnspan=2, sticky="w", pady=(8 if row else 0, 3))
 
         def combo(row, col, label, key, names, choices):
-            ttk.Label(tab, text=label).grid(row=row, column=col, sticky="w", padx=(0, 8), pady=3)
+            ttk.Label(tab, text=label).grid(row=row, column=col, sticky="w", padx=(0, 8), pady=2)
             var = tk.StringVar()
             current = values[key]
             var.set(names[choices.index(current)] if current in choices else names[0])
@@ -1296,11 +2219,11 @@ class Launcher:
         def check(row, col, label, key):
             var = tk.BooleanVar(value=bool(values[key]))
             ttk.Checkbutton(tab, text=label, variable=var, command=self.save_settings).grid(
-                row=row, column=col, columnspan=2, sticky="w", pady=3)
+                row=row, column=col, columnspan=2, sticky="w", pady=2)
             self.vars[key] = (lambda v=var: int(v.get()), lambda x, v=var: v.set(bool(x)))
 
         def entry(row, col, label, key, width=26, kind=str):
-            ttk.Label(tab, text=label).grid(row=row, column=col, sticky="w", padx=(0, 8), pady=3)
+            ttk.Label(tab, text=label).grid(row=row, column=col, sticky="w", padx=(0, 8), pady=2)
             var = tk.StringVar(value=str(values[key]))
             box = ttk.Entry(tab, textvariable=var, width=width)
             box.grid(row=row, column=col + 1, sticky="w", padx=(0, 24))
@@ -1312,14 +2235,15 @@ class Launcher:
         combo(1, 0, "Frame rate", "fps", ["Match my display"] + ["%d fps" % f for f in FPS_VALUES[1:]],
               FPS_VALUES)
         combo(2, 0, "Aspect ratio", "aspect", ASPECT_NAMES, ASPECTS)
-        combo(3, 0, "Renderer", "software", ["Vulkan (GPU)", "Software (CPU)"], [0, 1])
-        combo(4, 0, "Resolution (Vulkan)", "scale", SCALE_NAMES, list(range(1, 9)))
+        combo(3, 0, "Renderer", "renderer", ["Auto (Vulkan)", "Vulkan (GPU)", "OpenGL (GPU)", "Software (CPU)"],
+              ["auto", "vulkan", "opengl", "software"])
+        combo(4, 0, "Resolution (GPU)", "scale", SCALE_NAMES, list(range(1, 9)))
         check(5, 0, "Full screen  (F11 switches in game)", "fullscreen")
         check(6, 0, "V-sync", "vsync")
         check(7, 0, "Show the frame rate", "show_fps")
-        combo(8, 0, "Downsampling (Vulkan)", "downsample",
+        combo(8, 0, "Downsampling (GPU)", "downsample",
               ["Off (bilinear)", "Smooth (supersampled)", "Native (console pixels)"], ["off", "smooth", "native"])
-        combo(9, 0, "CRT look (Vulkan)", "crt", ["Off", "Scanlines", "Aperture grille", "Shadow mask"],
+        combo(9, 0, "CRT look (GPU)", "crt", ["Off", "Scanlines", "Aperture grille", "Shadow mask"],
               ["off", "scanlines", "aperture", "mask"])
         check(10, 0, "Curved CRT glass", "crt_curvature")
 
@@ -1327,6 +2251,9 @@ class Launcher:
         check(13, 0, "Fix the original game's bugs", "fix_original_bugs")
         check(14, 0, "Extras: the hidden Stage 18 in VS, a two-player Continue screen", "extras")
         check(15, 0, "Amber blood, as in the Japanese release", "japanese_blood")
+        combo(16, 0, "Character select layout (VS only)", "char_select_layout",
+              ["Mode 1: smaller boss icons", "Mode 2: shrunk icons + camera pullback"],
+              ["mode1", "mode2"])
 
         section(0, 2, "Sound and controls")
         ttk.Label(tab, text="Volume").grid(row=1, column=2, sticky="w", padx=(0, 8))
@@ -1360,10 +2287,11 @@ class Launcher:
               [0, 1, 2, 3, 5])
 
         ttk.Label(tab, text="These are saved to dojo.ini beside the game. The in-game options menu (F1) "
-                  "changes the same settings.", style="Sub.TLabel", wraplength=640).grid(
-            row=16, column=0, columnspan=4, sticky="w", pady=(18, 0))
+                  "changes the same settings. Note: Bosses Select content (Mods tab) only appears while "
+                   "\"Extras\" above is on (F1 > Options > Extras).", style="Sub.TLabel", wraplength=640).grid(
+            row=17, column=0, columnspan=4, sticky="w", pady=(18, 0))
         ttk.Button(tab, text="Reset to defaults", command=self.reset_settings).grid(
-            row=17, column=0, sticky="w", pady=(8, 0))
+            row=18, column=0, sticky="w", pady=(8, 0))
 
     def build_server_row(self, tab, row, col, value):
         """The matchmaking server: the official one, locked, unless the player confirms they want another."""
@@ -1447,6 +2375,7 @@ class Launcher:
 
     def reload_settings(self):
         """Shows dojo.ini as it is now, if something else (the game) changed it since the launcher last looked."""
+        self.reload_jukebox()   # jukebox.ini may have changed even when dojo.ini did not
         if ini_stamp() == self.ini_stamp or getattr(self, "capturing", None) is not None:
             return
         values = load_ini()
@@ -1467,11 +2396,400 @@ class Launcher:
         self.shown_settings = self.settings()
         self.ini_stamp = ini_stamp()
 
+    # -- Jukebox tab --
+
+    def build_jukebox_tab(self):
+        tab = ttk.Frame(self.tabs, style="Ink.TFrame", padding=14)
+        self.tabs.add(tab, text="  Jukebox  ")
+        self.jukebox_page = tab
+        values = load_ini()
+        self._jb_model = load_jukebox_model()
+        self._jb_shown = copy.deepcopy(self._jb_model)
+        self._jb_stamp = jukebox_stamp()
+        self._jb_library = scan_jukebox_library()
+        self._jb_widgets = []        # static interactive widgets, locked while the game runs
+        self._jb_track_widgets = []  # checklist checkbuttons (rebuilt on refresh)
+        self._jb_selected = None
+
+        def track(widget):
+            self._jb_widgets.append(widget)
+            return widget
+
+        ttk.Label(tab, text="Custom music assignments (music/jukebox.ini), read by the game on launch. "
+                            "Edit here while the game is closed; while it runs these controls lock and the "
+                            "F1 Jukebox page is the live editor.", style="Ink.TLabel",
+                  wraplength=700).pack(anchor="w", pady=(0, 8))
+
+        master = ttk.Frame(tab, style="Ink.TFrame")
+        master.pack(fill="x", pady=(0, 8))
+        master.columnconfigure(1, weight=1)
+        master.columnconfigure(3, weight=1)
+
+        enabled_var = tk.BooleanVar(value=bool(values["jukebox_enabled"]))
+        track(ttk.Checkbutton(master, text="Custom music (F1 > Jukebox)", variable=enabled_var,
+                              command=self.save_jukebox_master)).grid(row=0, column=0, sticky="w", pady=2)
+        self.vars["jukebox_enabled"] = (lambda v=enabled_var: int(v.get()),
+                                        lambda x, v=enabled_var: v.set(bool(x)))
+        shuffle_var = tk.BooleanVar(value=bool(values["jukebox_shuffle"]))
+        track(ttk.Checkbutton(master, text="Shuffle by default (targets without an order)", variable=shuffle_var,
+                              command=self.save_jukebox_master)).grid(row=0, column=2, sticky="w", pady=2)
+        self.vars["jukebox_shuffle"] = (lambda v=shuffle_var: int(v.get()),
+                                        lambda x, v=shuffle_var: v.set(bool(x)))
+        self._jb_muted_var = tk.BooleanVar(value=bool(self._jb_model["master"]["muted"]))
+        track(ttk.Checkbutton(master, text="Muted (pause custom music)", variable=self._jb_muted_var,
+                              command=self.jukebox_master_changed)).grid(row=1, column=0, sticky="w", pady=2)
+
+        ttk.Label(master, text="Music volume").grid(row=1, column=2, sticky="w", padx=(0, 8), pady=2)
+        volume_frame = ttk.Frame(master, style="Ink.TFrame")
+        volume_frame.grid(row=1, column=3, sticky="w", pady=2)
+        jb_volume = tk.IntVar(value=int(values["jukebox_volume"]))
+        jb_volume_label = ttk.Label(volume_frame, text="%d%%" % jb_volume.get(), width=5)
+        jb_scale = track(ttk.Scale(volume_frame, from_=0, to=100, variable=jb_volume, length=150,
+                                   command=lambda v: jb_volume_label.configure(text="%d%%" % float(v))))
+        jb_scale.pack(side="left")
+        jb_volume_label.pack(side="left", padx=(8, 0))
+        jb_scale.bind("<ButtonRelease-1>", lambda _: self.save_jukebox_master())
+        self.vars["jukebox_volume"] = (lambda v=jb_volume: int(round(float(v.get()))),
+                                       lambda x, v=jb_volume: (v.set(x),
+                                       jb_volume_label.configure(text="%d%%" % x)))
+
+        ttk.Label(master, text="Assignments for").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=2)
+        self._jb_system_var = tk.StringVar(
+            value="Per game mode" if self._jb_model["master"]["custom_mode"] == "gamemode"
+            else "Per screen/stage")
+        system_box = track(ttk.Combobox(master, textvariable=self._jb_system_var, width=22,
+                                        values=["Per screen/stage", "Per game mode"], state="readonly"))
+        system_box.grid(row=2, column=1, sticky="w", pady=2)
+        system_box.bind("<<ComboboxSelected>>", lambda _: self.jukebox_system_changed())
+        self._jb_playthrough_var = tk.BooleanVar(value=bool(self._jb_model["master"]["play_through_none"]))
+        track(ttk.Checkbutton(master, text="Play through breaks (story cutscenes)", variable=self._jb_playthrough_var,
+                              command=self.jukebox_master_changed)).grid(row=2, column=2, sticky="w", pady=2)
+
+        self._jb_root_label = ttk.Label(tab, text="", style="Sub.TLabel", wraplength=700)
+        self._jb_root_label.pack(anchor="w", pady=(0, 2))
+        ttk.Label(tab, text="Songs live in tracks/<playlist>/ (mp3, ogg, wav). A manually run "
+                            "build-release game uses its own build-release/music folder instead of this one.",
+                  style="Sub.TLabel", wraplength=700).pack(anchor="w", pady=(0, 4))
+
+        body = ttk.Frame(tab, style="Ink.TFrame")
+        body.pack(fill="both", expand=True, pady=(0, 8))
+
+        left = ttk.Frame(body, style="Ink.TFrame")
+        left.pack(side="left", fill="y", padx=(0, 12))
+        ttk.Label(left, text="Assign music to", style="Section.TLabel").pack(anchor="w", pady=(8, 3))
+        list_frame = ttk.Frame(left, style="Ink.TFrame")
+        list_frame.pack(fill="y", expand=True)
+        self._jb_list = tk.Listbox(list_frame, width=38, height=12)
+        list_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self._jb_list.yview)
+        self._jb_list.configure(yscrollcommand=list_scroll.set)
+        self._jb_list.pack(side="left", fill="both", expand=True)
+        list_scroll.pack(side="right", fill="y")
+        track(self._jb_list)
+        self._jb_list.bind("<<ListboxSelect>>", lambda e: self.jukebox_select_target())
+        self._jb_target_summary = ttk.Label(left, text="", style="Sub.TLabel", wraplength=310)
+        self._jb_target_summary.pack(anchor="w", pady=(6, 4))
+        buttons = ttk.Frame(left, style="Ink.TFrame")
+        buttons.pack(anchor="w")
+        track(ttk.Button(buttons, text="Open music folder", command=self.open_jukebox_folder)).pack(side="left")
+        track(ttk.Button(buttons, text="Rescan list", command=self.refresh_jukebox_library)).pack(side="left", padx=6)
+
+        editor = ttk.Frame(body, style="Ink.TFrame")
+        editor.pack(side="left", fill="both", expand=True)
+        editor.columnconfigure(1, weight=1)
+        self._jb_editor_name = ttk.Label(editor, text="", style="Section.TLabel")
+        self._jb_editor_name.grid(row=0, column=0, columnspan=2, sticky="w", pady=(8, 3))
+
+        def edit_combo(row, label, names):
+            ttk.Label(editor, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=2)
+            var = tk.StringVar()
+            box = track(ttk.Combobox(editor, textvariable=var, values=names, state="readonly", width=28))
+            box.grid(row=row, column=1, sticky="w", pady=2)
+            box.bind("<<ComboboxSelected>>", lambda _: self.jukebox_target_changed())
+            return var
+
+        self._jb_edit_vars = {
+            "state": edit_combo(1, "Assignment", list(JB_STATE_LABELS.values())),
+            "order": edit_combo(2, "Order", list(JB_ORDER_LABELS.values())),
+            "repeat": edit_combo(3, "Repeat", list(JB_REPEAT_LABELS.values())),
+            "restart": edit_combo(4, "Restart on change", list(JB_RESTART_LABELS.values())),
+        }
+        ttk.Label(editor, text="Playlist").grid(row=5, column=0, sticky="w", padx=(0, 8), pady=(8, 2))
+        self._jb_filter_var = tk.StringVar(value="All Songs")
+        self._jb_filter_box = track(ttk.Combobox(editor, textvariable=self._jb_filter_var, width=28,
+                                                 state="readonly"))
+        self._jb_filter_box.grid(row=5, column=1, sticky="w", pady=(8, 2))
+        self._jb_filter_box.bind("<<ComboboxSelected>>", lambda _: self.refresh_jukebox_tracks())
+
+        canvas = tk.Canvas(editor, height=170, background=PANEL, highlightthickness=0)
+        canvas.grid(row=6, column=0, columnspan=2, sticky="nsew", pady=(4, 0))
+        editor.rowconfigure(6, weight=1)
+        track_scroll = ttk.Scrollbar(editor, orient="vertical", command=canvas.yview)
+        track_scroll.grid(row=6, column=2, sticky="ns", pady=(4, 0))
+        canvas.configure(yscrollcommand=track_scroll.set)
+        self._jb_track_box = ttk.Frame(canvas, style="Ink.TFrame")
+        window = canvas.create_window((0, 0), window=self._jb_track_box, anchor="nw")
+        self._jb_track_box.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(window, width=e.width))
+        self.jukebox_canvas = canvas
+        # Fixed-height scrollable box: a wrapping Label here would grow its grid row
+        # with the track list and squeeze the track canvas out at small window sizes.
+        assign_frame = ttk.Frame(editor, style="Ink.TFrame")
+        assign_frame.grid(row=7, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
+        assign_frame.columnconfigure(0, weight=1)
+        self._jb_assign_summary = tk.Text(assign_frame, height=4, wrap="word", state="disabled",
+                                          background=PANEL, foreground="#cfc8bb", relief="flat",
+                                          highlightthickness=0)
+        self._jb_assign_summary.grid(row=0, column=0, sticky="nsew")
+        assign_scroll = ttk.Scrollbar(assign_frame, orient="vertical",
+                                      command=self._jb_assign_summary.yview)
+        assign_scroll.grid(row=0, column=1, sticky="ns")
+        self._jb_assign_summary.configure(yscrollcommand=assign_scroll.set)
+
+        self.update_jukebox_root_label()
+        self.refresh_jukebox_targets()
+
+    def jukebox_sections(self):
+        return JB_GAMEMODE_SECTIONS if self._jb_model["master"]["custom_mode"] == "gamemode" \
+            else JB_SCREEN_SECTIONS
+
+    def jukebox_track_exists(self, tid):
+        return os.path.isfile(os.path.join(music_dir(), *tid.split("/")))
+
+    def update_jukebox_root_label(self):
+        if hasattr(self, "_jb_root_label"):
+            self._jb_root_label.configure(text="Music folder: %s" % music_dir())
+
+    def refresh_jukebox_targets(self):
+        sections = self.jukebox_sections()
+        names = JB_GAMEMODE_NAMES if self._jb_model["master"]["custom_mode"] == "gamemode" else JB_SCREEN_NAMES
+        self._jb_list.delete(0, "end")
+        for name in names:
+            self._jb_list.insert("end", name)
+        if self._jb_selected not in sections:
+            self._jb_selected = sections[0]
+        index = sections.index(self._jb_selected)
+        self._jb_list.selection_set(index)
+        self._jb_list.see(index)
+        self.refresh_jukebox_editor()
+
+    def jukebox_select_target(self):
+        selection = self._jb_list.curselection()
+        if not selection:
+            return
+        sections = self.jukebox_sections()
+        if selection[0] < len(sections):
+            self._jb_selected = sections[selection[0]]
+            self.refresh_jukebox_editor()
+
+    def refresh_jukebox_editor(self):
+        if self._jb_selected is None:
+            return
+        t = self._jb_model["targets"][self._jb_selected]
+        self._jb_editor_name.configure(text=JB_TARGET_NAMES.get(self._jb_selected, self._jb_selected))
+        self._jb_edit_vars["state"].set(JB_STATE_LABELS.get(t["state"], JB_STATE_LABELS["unset"]))
+        self._jb_edit_vars["order"].set(JB_ORDER_LABELS.get(t["order"], JB_ORDER_LABELS["sequential"]))
+        self._jb_edit_vars["repeat"].set(JB_REPEAT_LABELS.get(t["repeat"], JB_REPEAT_LABELS["one"]))
+        self._jb_edit_vars["restart"].set(JB_RESTART_LABELS.get(t["restart"], JB_RESTART_LABELS[0]))
+        self._jb_refresh_filter()
+        self.update_jukebox_summary()
+
+    def _jb_refresh_filter(self):
+        playlists = ["All Songs"] + sorted(self._jb_library.keys())
+        self._jb_filter_box.configure(values=playlists)
+        if self._jb_filter_var.get() not in playlists:
+            self._jb_filter_var.set("All Songs")
+        self.refresh_jukebox_tracks()
+
+    def refresh_jukebox_library(self):
+        self._jb_library = scan_jukebox_library()
+        self._jb_refresh_filter()
+        self.update_jukebox_summary()
+
+    def refresh_jukebox_tracks(self):
+        for widget in self._jb_track_box.winfo_children():
+            widget.destroy()
+        self._jb_track_widgets = []
+        playlist = self._jb_filter_var.get()
+        if playlist == "All Songs":
+            ids = [tid for name in sorted(self._jb_library) for tid in self._jb_library[name]]
+        else:
+            ids = list(self._jb_library.get(playlist, []))
+        assigned = set(self._jb_model["targets"][self._jb_selected]["tracks"]) \
+            if self._jb_selected else set()
+        state = "disabled" if self.game_running() else "normal"
+        for tid in ids:
+            var = tk.BooleanVar(value=tid in assigned)
+            label = tid if playlist == "All Songs" else os.path.basename(tid)
+            if len(label) > 72:
+                label = label[:69] + "..."
+            box = ttk.Checkbutton(self._jb_track_box, text=label, variable=var, state=state,
+                                  command=lambda t=tid: self.toggle_jukebox_track(t))
+            box.pack(anchor="w")
+            self._jb_track_widgets.append(box)
+        if not ids:
+            ttk.Label(self._jb_track_box, style="Sub.TLabel",
+                      text="(no tracks here yet: add .mp3/.ogg/.wav files under "
+                           "music/tracks/<playlist>/, then Rescan list)").pack(anchor="w", pady=4)
+
+    def update_jukebox_summary(self):
+        if self._jb_selected is None:
+            return
+        t = self._jb_model["targets"][self._jb_selected]
+        found = sum(1 for tid in t["tracks"] if self.jukebox_track_exists(tid))
+        text = "%s: %d/%d tracks found" % (JB_STATE_LABELS.get(t["state"], "?"), found, len(t["tracks"]))
+        if t["state"] == "custom":
+            text += " (%s, %s, %s)" % (JB_ORDER_LABELS.get(t["order"], "?"),
+                                       JB_REPEAT_LABELS.get(t["repeat"], "?"),
+                                       JB_RESTART_LABELS.get(t["restart"], "?"))
+        self._jb_target_summary.configure(text=text)
+        self._jb_assign_summary.configure(state="normal")
+        self._jb_assign_summary.delete("1.0", "end")
+        self._jb_assign_summary.insert("end", "Assigned here: %s" % (
+            ", ".join(os.path.basename(tid) for tid in t["tracks"]) or "(nothing)"))
+        self._jb_assign_summary.configure(state="disabled")
+
+    def open_jukebox_folder(self):
+        root = music_dir()
+        try:
+            os.makedirs(root, exist_ok=True)
+            open_file(root)
+        except OSError as e:
+            self.status.configure(text="Could not open the music folder: %s" % e)
+            return
+        self.refresh_jukebox_library()
+
+    def save_jukebox_master(self):
+        """The dojo.ini master keys (enabled/volume/shuffle), through the shared save_settings flow."""
+        if self.game_running():
+            self.reload_settings()
+            return
+        self.save_settings()
+
+    def jukebox_master_changed(self):
+        if self.game_running():
+            self._jb_sync_master_vars()
+            return
+        self._jb_model["master"]["muted"] = 1 if self._jb_muted_var.get() else 0
+        self._jb_model["master"]["play_through_none"] = 1 if self._jb_playthrough_var.get() else 0
+        self.save_jukebox()
+
+    def jukebox_system_changed(self):
+        if self.game_running():
+            self._jb_system_var.set("Per game mode" if self._jb_model["master"]["custom_mode"] == "gamemode"
+                                    else "Per screen/stage")
+            return
+        self._jb_model["master"]["custom_mode"] = "gamemode" \
+            if self._jb_system_var.get() == "Per game mode" else "screen"
+        self.save_jukebox()
+        self.refresh_jukebox_targets()
+
+    def _jb_sync_master_vars(self):
+        self._jb_muted_var.set(bool(self._jb_model["master"]["muted"]))
+        self._jb_playthrough_var.set(bool(self._jb_model["master"]["play_through_none"]))
+        self._jb_system_var.set("Per game mode" if self._jb_model["master"]["custom_mode"] == "gamemode"
+                                else "Per screen/stage")
+
+    def jukebox_target_changed(self):
+        if self.game_running():
+            self.refresh_jukebox_editor()
+            return
+        t = self._jb_model["targets"][self._jb_selected]
+        t["state"] = next(k for k, v in JB_STATE_LABELS.items()
+                          if v == self._jb_edit_vars["state"].get())
+        t["order"] = next(k for k, v in JB_ORDER_LABELS.items()
+                          if v == self._jb_edit_vars["order"].get())
+        t["repeat"] = next(k for k, v in JB_REPEAT_LABELS.items()
+                           if v == self._jb_edit_vars["repeat"].get())
+        t["restart"] = next(k for k, v in JB_RESTART_LABELS.items()
+                            if v == self._jb_edit_vars["restart"].get())
+        self.save_jukebox()
+        self.update_jukebox_summary()
+
+    def toggle_jukebox_track(self, tid):
+        if self.game_running():
+            self.refresh_jukebox_tracks()
+            return
+        t = self._jb_model["targets"][self._jb_selected]
+        if tid in t["tracks"]:
+            t["tracks"].remove(tid)
+        else:
+            t["tracks"].append(tid)
+            if t["state"] == "unset":
+                t["state"] = "custom"   # as the game does when a track is first assigned
+                self._jb_edit_vars["state"].set(JB_STATE_LABELS["custom"])
+        self.save_jukebox()
+        self.update_jukebox_summary()
+
+    def save_jukebox(self):
+        """Writes what changed here since the model was loaded, per section, onto a fresh read of the
+        file -- so F1 or hand edits to untouched sections survive, like save_settings for dojo.ini."""
+        if self.game_running() or not hasattr(self, "_jb_model"):
+            return
+        try:
+            shown, model = self._jb_shown, self._jb_model
+            changes = {}
+            mdiff = {k: v for k, v in model["master"].items() if shown["master"].get(k) != v}
+            if mdiff:
+                changes["master"] = mdiff
+            for section in JB_TARGET_SECTIONS:
+                cur, old = model["targets"][section], shown["targets"][section]
+                if cur == old:
+                    continue
+                ch = {k: cur[k] for k in JB_TARGET_KEYS if cur.get(k) != old.get(k)}
+                if cur["tracks"] != old["tracks"]:
+                    ch["tracks"] = list(cur["tracks"])
+                changes[section] = ch
+            if not changes:
+                return
+            fresh = load_jukebox_model()
+            for section, ch in changes.items():
+                target = fresh["master"] if section == "master" else fresh["targets"][section]
+                for k, v in ch.items():
+                    target[k] = list(v) if k == "tracks" else v
+            os.makedirs(music_dir(), exist_ok=True)
+            save_jukebox_sections(changes)
+            system_changed = fresh["master"]["custom_mode"] != model["master"]["custom_mode"]
+            self._jb_model = fresh
+            self._jb_shown = copy.deepcopy(fresh)
+            self._jb_stamp = jukebox_stamp()
+            self.update_jukebox_root_label()
+            if system_changed:
+                self._jb_sync_master_vars()
+                self.refresh_jukebox_targets()
+            else:
+                self.update_jukebox_summary()
+        except (OSError, ValueError):
+            try:
+                self.status.configure(text="Could not save music/jukebox.ini (is the folder writable?).")
+            except Exception:
+                pass
+
+    def reload_jukebox(self):
+        """Shows jukebox.ini and the track library as they are now, if either changed since last read."""
+        if not hasattr(self, "_jb_model") or getattr(self, "capturing", None) is not None:
+            return
+        stamp = jukebox_stamp()
+        library = scan_jukebox_library()
+        if stamp == self._jb_stamp and library == self._jb_library:
+            return
+        ini_changed = stamp != self._jb_stamp
+        self._jb_stamp = stamp
+        if library != self._jb_library:
+            self._jb_library = library
+            self._jb_refresh_filter()
+        if ini_changed:
+            self._jb_model = load_jukebox_model()
+            self._jb_shown = copy.deepcopy(self._jb_model)
+            self._jb_sync_master_vars()
+            self.refresh_jukebox_targets()
+        self.update_jukebox_root_label()
+
     # -- Build tab --
 
     def build_build_tab(self):
         tab = ttk.Frame(self.tabs, padding=16)
         self.tabs.add(tab, text="  Build  ")
+        self.build_tab = tab  # selected by widget after add(), never by hardcoded tab index
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(4, weight=1)
 
@@ -1565,6 +2883,123 @@ class Launcher:
         else:
             self.status.configure(text="No game log yet: it's written while the game runs.")
 
+    def delete_build(self):
+        """Remove generated build outputs only; leave source, mods, saves, settings and discs intact."""
+        if self.busy or self.game_running():
+            self._mod_log("Delete Build: can't delete while work or a game is running.")
+            return
+        root = os.path.abspath(PORT_DIR); build_dir = os.path.abspath(BUILD_DIR)
+        stats = {"removed": [], "preserved": [], "failed": []}
+        self._mod_log("Delete Build: removing compiled outputs inside %s (no build will start)." % root)
+        try:
+            if os.path.commonpath([os.path.normcase(root), os.path.normcase(build_dir)]) != os.path.normcase(root):
+                raise ValueError("build directory is outside %s" % root)
+        except (ValueError, OSError) as e:
+            self._mod_log("Delete Build: unsafe build directory %s: %s" % (build_dir, e)); return
+
+        # CMake, Ninja, generated shaders, libraries, executables and object files live under build/.
+        # Clear its generated contents individually so build/dojo.ini (and any disc/save/config) is preserved.
+        if os.path.isdir(build_dir):
+            try:
+                names = sorted(os.listdir(build_dir))
+            except OSError as e:
+                stats["failed"].append("%s: %s" % (build_dir, e)); names = []
+            for name in names:
+                _remove_build_artifact(root, os.path.join(build_dir, name), stats)
+        else:
+            self._mod_log("Delete Build: no build directory at %s." % build_dir)
+
+        # Python caches and staged packaged builds inside this target, when present.
+        for path in (os.path.join(root, "__pycache__"), os.path.join(root, "dist"),
+                     os.path.join(root, "Dojo.dist"), os.path.join(root, "Dojo.build")):
+            _remove_build_artifact(root, path, stats)
+
+        # `apply_mods_to_decomp` / `redecomp_clean` source edits are unrelated to compiled-output deletion.
+        # Only clear build status, not which source mods are currently applied.
+        changes = {"built_version": ""}; self.config["built_version"] = ""
+        for key in ("build_status", "build_state", "build_result", "build_ok", "build_complete", "build_done", "last_build"):
+            if key not in self.config: continue
+            value = False if isinstance(self.config[key], bool) else ""
+            self.config[key] = value; changes[key] = value
+        try:
+            write_config(**changes)
+            with open(LAUNCHER_JSON, encoding="utf-8") as f:
+                persisted = json.load(f)
+            for key, value in changes.items():
+                if persisted.get(key) != value:
+                    raise ValueError("%s was not cleared" % key)
+        except Exception as e:   # write_config itself only ignores OSError; never let a status write hide what was removed
+            stats["failed"].append("launcher.json build status: %s" % e)
+
+        removed = list(stats["removed"]); failed = list(stats["failed"]); preserved = list(stats["preserved"])
+        self._mod_log("Delete Build: removed %d generated item(s); preserved saves, decomp, mods, source, "
+                      "launcher.pyw, config (including build/dojo.ini), and disc images." % len(removed))
+        for rel in removed[:40]:
+            self._mod_log("Delete Build removed: %s" % rel)
+        if len(removed) > 40:
+            self._mod_log("Delete Build: %d additional generated item(s) removed." % (len(removed) - 40))
+        key_preserved = [x for x in preserved if ("dojo.ini" in x.lower() or "saves" in x.lower() or
+                                                   x.lower().startswith("decomp") or x.lower().startswith("mods"))]
+        for rel in key_preserved[:20]:
+            self._mod_log("Delete Build preserved: %s" % rel)
+        if failed:
+            self._mod_log("Delete Build: %d removal error(s):" % len(failed))
+            for msg in failed: self._mod_log("Delete Build error: %s" % msg)
+        else:
+            self._mod_log("Delete Build: clean. Clearing built_version; press Build (or Mod + Build if needed); "
+                          "nothing was rebuilt.")
+        if hasattr(self, "status"):
+            self.status.configure(text="Build outputs deleted. Build/dojo.ini, saves, source and discs kept; "
+                                       "press Build to rebuild." if not failed else
+                                       "Some build outputs couldn't be removed; see log.")
+        self.update_buttons()
+
+    def apply_mods(self):
+        """Restore clean source, apply every enabled mod, and remember what is installed."""
+        if self.busy or self.game_running():
+            return
+        problems = []
+        if not self.decomp_ok():
+            problems.append("Choose the decompilation folder (Game tab).")
+        if problems:
+            messagebox.showwarning("Dojo", "Can't mod yet:\n\n" + "\n".join(problems))
+            return
+        decomp = self.decomp_var.get().strip().strip('"') or DECOMP_DIR
+        self.busy = "mod"
+        self.update_buttons()
+        self.tabs.select(self.mods_tab)
+        try:
+            ok = apply_mods_to_decomp(decomp, self._mod_log)
+            if ok:
+                self._mod_log("mods: restore-clean + apply enabled mods completed; press Build.")
+            else:
+                self._mod_log("mods: a patch hunk failed; clean baseline restored; see above.")
+            if hasattr(self, "refresh_mods"):
+                self.refresh_mods()
+        finally:
+            self.busy = None
+            self.update_buttons()
+
+    def redecomp_clean(self):
+        """Re-download pristine decomp/, restore any tracked edits, then reapply enabled mods.
+
+        Unlike Build, this replaces the source tree rather than merely compiling it. With no
+        enabled mods it produces pure vanilla; with enabled mods it reproduces vanilla + those.
+        """
+        if self.busy:
+            return
+        decomp = self.decomp_var.get().strip().strip('"') or DECOMP_DIR
+        try:
+            restore_clean(decomp, self._mod_log)
+        except Exception as e:
+            self._mod_log("restore before re-download failed: %s" % e)
+        decomp = os.path.abspath(decomp)
+        set_applied_mods([])
+        write_config(applied_mods=[], built_version="")
+        self._mod_log("re-downloading clean %s source; enabled mods will be reapplied" % DOJO_VERSION)
+        # Replace the complete source tree at `decomp`, then reapply exactly the currently enabled mods.
+        self.download_decomp(dest=decomp, reset=True)
+
     def build(self, then_play=False):
         if self.busy or self.game_running():
             return
@@ -1581,19 +3016,31 @@ class Launcher:
         select_build(self.disc_bin(), self.build_type.get(), self.decomp_var.get().strip().strip('"'))
         self.busy = "build"
         self.update_buttons()
-        self.tabs.select(2)
+        self.tabs.select(self.build_tab)
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
 
-        configure = cmake_configure(self.build_type.get(), self.decomp_var.get().strip().strip('"'), self.disc_bin())
+        decomp = self.decomp_var.get().strip().strip('"') or DECOMP_DIR
+        enabled = sorted(set(enabled_mods()))
+        applied = sorted(set(applied_mods()))
+        if enabled != applied:
+            self._mod_log("mods: applied_mods differs from enabled_mods; restoring clean source + reapplying enabled mods")
+            if not apply_mods_to_decomp(decomp, self._mod_log):
+                self.events.put(("build-done", (False,
+                                               "Mods failed; clean baseline restored; build aborted. "
+                                               "Check the mod log and press Mod + Build to retry.",
+                                               then_play)))
+                return
+
+        configure = cmake_configure(self.build_type.get(), decomp, self.disc_bin())
         self.run_steps([configure, [CMAKE, "--build", BUILD_DIR]], "Built.", then_play=then_play, game_build=True)
 
     def run_steps(self, steps, success, then_play=False, after=None, game_build=False):
         """Runs the commands one after another, their output in the log; stops at the first that fails."""
         self.busy = "build"
         self.update_buttons()
-        self.tabs.select(2)
+        self.tabs.select(self.build_tab)
         env = build_env()
         self.after_steps = after
         self.steps_build = game_build
@@ -1605,6 +3052,11 @@ class Launcher:
                     process = ACTIVITY.spawn(step, cwd=PORT_DIR, env=env, stdout=subprocess.PIPE,
                                              stderr=subprocess.STDOUT, text=True, errors="replace",
                                              creationflags=NO_WINDOW)
+                except FileNotFoundError as e:
+                    details = _process_start_diagnostic(e, step, env)
+                    self._mod_log(details)
+                    self.events.put(("build-done", (False, details, then_play)))
+                    return
                 except OSError as e:
                     self.events.put(("build-done", (False, str(e), then_play)))
                     return
@@ -1623,6 +3075,103 @@ class Launcher:
     # The launcher sees the gamepads itself (Gamepads); a game built by this version also tests rumble the game's
     # way (dojo.exe --test-rumble, which knows a DualSense's haptics).
 
+    def build_mods_tab(self):
+        tab = ttk.Frame(self.tabs, style="Ink.TFrame", padding=14)
+        self.tabs.add(tab, text="  Mods  ")
+        self.mods_tab = tab  # selected by widget after add(), never by hardcoded tab index
+        ttk.Label(tab, text="Choose mods, then press Mod before Build. Mods apply .patch / .diff files from "
+                            "mods/<ModName>/ to the decompiled source.", style="Ink.TLabel",
+                  wraplength=650).pack(anchor="w", pady=(0, 8))
+        ttk.Label(tab, text="Toggles are saved immediately but never change installed source by themselves. "
+                            "Turn a mod off and press Mod, then Build, to remove it.", style="Ink.TLabel",
+                  wraplength=650).pack(anchor="w", pady=(0, 8))
+        ttk.Label(tab, text="Bosses Select content also needs the \"Extras\" rule enabled in the game "
+                            "(Settings tab here, or F1 > Options > Extras) before the boss slots appear.",
+                  style="Warn.TLabel", wraplength=650).pack(anchor="w", pady=(0, 8))
+
+        bar = ttk.Frame(tab, style="Ink.TFrame")
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Button(bar, text="Refresh", command=self.refresh_mods).pack(side="left")
+        ttk.Button(bar, text="Open mods folder", command=self.open_mods_folder).pack(side="left", padx=6)
+        ttk.Button(bar, text="Open art folder", command=self.open_art_folder).pack(side="left", padx=6)
+        ttk.Button(bar, text="Re-download clean source", command=self.redecomp_clean).pack(side="left", padx=6)
+
+        self.mods_box = tk.Frame(tab, background=PANEL)
+        self.mods_box.pack(fill="both", expand=True)
+        self.mods_log = tk.Text(tab, height=10, wrap="word")
+        self.mods_log.pack(fill="x", pady=(8, 0))
+        self._mod_vars = {}
+        self.refresh_mods()
+
+    def _mod_log(self, msg):
+        text = str(msg)
+        if hasattr(self, "mods_log"):
+            self.mods_log.insert("end", text + "\n")
+            self.mods_log.see("end")
+        if hasattr(self, "log"):
+            self.log.configure(state="normal")
+            self.log.insert("end", text + "\n")
+            self.log.see("end")
+            self.log.configure(state="disabled")
+
+    def open_art_folder(self):
+        """Where an art pack's pictures go, for the mods that can show them (src/art.c)."""
+        folder = str(PATHS.data / "art")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            open_file(folder)
+        except OSError as e:
+            self._mod_log("could not open the art folder: %s" % e)
+
+    def open_mods_folder(self):
+        try:
+            os.makedirs(MODS_DIR, exist_ok=True)
+            open_file(MODS_DIR)
+        except Exception as e:
+            self._mod_log("could not open mods folder: %s" % e)
+
+    def refresh_mods(self):
+        if not hasattr(self, "mods_box"):
+            return
+        for w in self.mods_box.winfo_children():
+            w.destroy()
+        mods = list_mods()
+        enabled = set(enabled_mods())
+        applied = set(applied_mods())
+        if not mods:
+            ttk.Label(self.mods_box, text="No mods found in mods/<ModName>/*.patch or *.diff",
+                      style="Ink.TLabel").pack(anchor="w")
+        self._mod_vars = {}
+        for name, patches in mods:
+            var = tk.BooleanVar(value=name in enabled)
+            self._mod_vars[name] = var
+            row = ttk.Frame(self.mods_box, style="Ink.TFrame")
+            row.pack(fill="x", pady=2)
+            cb = ttk.Checkbutton(row, text=name, variable=var, command=lambda n=name: self.toggle_mod(n))
+            cb.pack(side="left")
+            ttk.Label(row, text="%d patch file(s)" % len(patches), style="Ink.TLabel").pack(side="left", padx=6)
+            status = mod_status(name, enabled, applied)
+            ttk.Label(row, text=status, style="Ink.TLabel").pack(side="right", padx=6)
+        # Keep harmless stale choices visible as Needs Re-mod if a mod folder disappears
+        # only after it was applied; list_mods currently lists installed-in-source mods it can find.
+        pending = enabled != applied
+        if pending:
+            ttk.Label(self.mods_box, text="Selection changed: press Mod, then Build, to update installed source.",
+                      style="Ink.TLabel").pack(anchor="w", pady=(4, 0))
+
+    def toggle_mod(self, name):
+        var = getattr(self, "_mod_vars", {}).get(name)
+        on = bool(var.get()) if var is not None else False
+        cur = list(enabled_mods())
+        if on and name not in cur:
+            cur.append(name)
+        elif not on and name in cur:
+            cur.remove(name)
+        set_enabled_mods(cur)
+        self._mod_log("%s: %s; press Mod to %s, then Build." %
+                      (name, "enabled" if on else "disabled", "apply" if on else "remove"))
+        self.refresh_mods()
+
     def build_controls_tab(self):
         outer = ttk.Frame(self.tabs, padding=(16, 12, 4, 12))
         self.tabs.add(outer, text="  Controls  ")
@@ -1634,9 +3183,8 @@ class Launcher:
         tab = ttk.Frame(canvas)
         canvas.create_window(0, 0, window=tab, anchor="nw")
         tab.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Enter>", lambda _: canvas.bind_all(
-            "<MouseWheel>", lambda e: canvas.yview_scroll(-e.delta // 120, "units")))
-        canvas.bind("<Leave>", lambda _: canvas.unbind_all("<MouseWheel>"))
+        self.controls_canvas = canvas
+        self.controls_page = outer
 
         values = load_ini()
         self.controls = load_controls()
@@ -2211,6 +3759,7 @@ class Launcher:
 
     def launch(self):
         self.save_settings()
+        self.save_jukebox()
         self.gamepads.close()   # the game's now
         if not os.path.isdir(SAVES):
             # Saves made before the launcher, beside the decompilation, come along (copied, not moved).
@@ -2249,6 +3798,8 @@ class Launcher:
                 elif kind == "log":
                     tag = "error" if ("error" in value.lower() and "warning" not in value.lower()) else None
                     self.write_log(value, tag)
+                elif kind == "mods-log":
+                    self._mod_log(value)
                 elif kind == "build-done":
                     ACTIVITY.release()
                     ok, text, then_play = value
@@ -2314,7 +3865,7 @@ class Launcher:
                         except OSError:
                             tail = []
                         self.write_log("\n--- the game's last output ---\n" + "".join(tail), "error")
-                        self.tabs.select(2)
+                        self.tabs.select(self.build_tab)
                     self.update_buttons()
                     self.maybe_install_update()
                 elif kind == "update-found":
@@ -2344,10 +3895,19 @@ class Launcher:
         running = self.game_running()
         busy = self.busy is not None or running
         self.build_button.configure(state="disabled" if busy else "normal")
+        self.mod_button.configure(state="disabled" if busy else "normal")
+        if hasattr(self, "delete_build_button"):
+            self.delete_build_button.configure(state="disabled" if busy else "normal")
         self.play_button.configure(state="disabled" if busy else "normal",
                                    text="Playing..." if running else ("Working..." if self.busy else "Play"))
         self.verify_button.configure(state="disabled" if busy or not self.disc_bin() else "normal")
         self.download_button.configure(state="disabled" if busy else "normal")
+        # The Jukebox tab edits files the running game owns in memory; lock it while the game plays.
+        for widget in getattr(self, "_jb_widgets", []) + getattr(self, "_jb_track_widgets", []):
+            try:
+                widget.configure(state="disabled" if running else "normal")
+            except Exception:
+                pass
         if os.path.isfile(EXE):
             self.exe_info.configure(text="Game built: %s" % EXE, style="Good.TLabel")
         else:
@@ -2356,6 +3916,8 @@ class Launcher:
 
     def close(self):
         self.save_settings()
+        self.save_jukebox()
+        self._save_window_geometry()
         self.save_config()
         if self.update_state == "ready" and not self.update_blocked and self.busy is None and not self.game_running():
             self.install_update(relaunch=False)   # downloaded but not installed yet: installed on the way out

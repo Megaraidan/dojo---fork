@@ -104,6 +104,8 @@ GNU C++ and GCC support libraries: GPL with the GCC Runtime Library Exception (t
 SDL 3.2.10, with one correction (tools/linux_runtime.py, patch_sdl): zlib (toolchain/deps/SDL3/*/LICENSE.txt).
 Vulkan headers: Apache 2.0 / MIT (toolchain/deps/Vulkan-Headers/LICENSE.md).
 glslang: BSD and other licenses (toolchain/deps/glslang/LICENSE.txt).
+dr_mp3, stb_vorbis, stb_truetype: public domain / MIT (src/dr_mp3.h, src/stb_*.h).
+Press Start 2P, DotGothic16: SIL Open Font License (src/fonts/*-OFL.txt).
 Python, Tcl/Tk and their dependencies: publisher license catalog and notices in third_party/python;
 Python itself also retains toolchain/python/lib/python3.12/LICENSE.txt.
 AppImage runtime: MIT (APPIMAGE_RUNTIME_LICENSE.txt); its static dependencies have notice texts in third_party/appimage and third_party/python/LICENSE.zstd.txt.

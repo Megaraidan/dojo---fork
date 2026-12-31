@@ -16,6 +16,13 @@ static const int sK1[4] = {0, 0, -52, -55};
 const CdlATV *CdAudioMix(void);
 int CdXaFilter(int *file, int *channel);
 
+static float sCdGain = 1.0f;
+
+void CdAudioSetGain(float gain)
+{
+    sCdGain = gain < 0.0f ? 0.0f : (gain > 1.0f ? 1.0f : gain);
+}
+
 static int16_t Clamp16(int32_t v)
 {
     return (int16_t)(v < -32768 ? -32768 : (v > 32767 ? 32767 : v));
@@ -78,14 +85,21 @@ void CdXaSector(const unsigned char *raw)
         }
         frames += stereo ? 4 * 28 : 8 * 28;
     }
-    /* The CD mixing volumes, 0x80 for unity: CD left to SPU left and right, CD right to right and left. */
+    /* The CD mixing volumes, 0x80 for unity: CD left to SPU left and right, CD right to right and left.
+     * sCdGain is the host jukebox's ducking gain on top of the game's mix. */
     mix = CdAudioMix();
     {
         int i;
         for (i = 0; i < frames; i++) {
             int32_t l = samples[i * 2], r = samples[i * 2 + 1];
-            samples[i * 2] = Clamp16((l * mix->val0 + r * mix->val3) >> 7);
-            samples[i * 2 + 1] = Clamp16((r * mix->val2 + l * mix->val1) >> 7);
+            int32_t ml = (l * mix->val0 + r * mix->val3) >> 7;
+            int32_t mr = (r * mix->val2 + l * mix->val1) >> 7;
+            if (sCdGain != 1.0f) {
+                ml = (int32_t)(ml * sCdGain);
+                mr = (int32_t)(mr * sCdGain);
+            }
+            samples[i * 2] = Clamp16(ml);
+            samples[i * 2 + 1] = Clamp16(mr);
         }
     }
     SpuQueueCdAudio(samples, frames, rate);

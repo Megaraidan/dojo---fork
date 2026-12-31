@@ -230,6 +230,24 @@ foreach(shader draw.vert draw.frag quad.vert paint.frag downsample.frag present.
 endforeach()
 add_custom_target(shaders DEPENDS ${SHADER_HEADERS})
 
+# The OpenGL renderer (src/gl_renderer.c) uses the same shader sources, rewritten for OpenGL and
+# embedded as string literals (tools/embed_shader.cmake): gl_<name>.h holding glsl_<name>.
+set(GL_SHADER_HEADERS)
+foreach(shader draw.vert draw.frag quad.vert paint.frag downsample.frag present.frag overlay.frag)
+    string(REPLACE "." "_" shader_name ${shader})
+    set(gl_shader_header ${GENERATED_DIR}/shaders/gl/gl_${shader_name}.h)
+    add_custom_command(OUTPUT ${gl_shader_header}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}/shaders/gl
+        COMMAND ${CMAKE_COMMAND} -DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
+                -DOUTPUT_FILE=${gl_shader_header} -DSYMBOL=glsl_${shader_name}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_shader.cmake
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_shader.cmake
+        COMMENT "Embedding the ${shader} shader for OpenGL")
+    list(APPEND GL_SHADER_HEADERS ${gl_shader_header})
+endforeach()
+add_custom_target(gl_shaders DEPENDS ${GL_SHADER_HEADERS})
+
 file(GLOB PORT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 
 # Which game this is, for the players of a match to compare (src/sharedstate.c): the decompilation's source, whatever
@@ -253,7 +271,7 @@ set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/sharedstate.c APPEND PROPERT
 
 add_executable(dojo ${PORT_SOURCES} ${GENERATED_DIR}/asm_rec.c ${GENERATED_DIR}/libgte_rec.c
     ${GENERATED_DIR}/press_rec.c)
-add_dependencies(dojo shaders)
+add_dependencies(dojo shaders gl_shaders)
 # The port's emulated hardware is simulation state too; the host, renderer and context are not.
 foreach(sim_source gte.c kernel.c libcd.c libgpu.c gpu.c interim.c spu.c xa.c memory.c substep.c mdec.c)
     set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/${sim_source} APPEND PROPERTY COMPILE_OPTIONS ${SIM_SECTIONS})
@@ -264,6 +282,12 @@ set_property(SOURCE ${GENERATED_DIR}/asm_rec.c ${GENERATED_DIR}/libgte_rec.c ${G
 target_include_directories(dojo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include ${REPO_ROOT}/include
     ${GENERATED_DIR} ${VULKAN_HEADERS_DIR}/include)
 target_compile_definitions(dojo PRIVATE TARGET_PC _CRT_SECURE_NO_WARNINGS)
+# The options menu's row for the Character Select Layouts mod: only in a game built with it.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${REPO_ROOT}/src/select_ui.c)
+file(STRINGS ${REPO_ROOT}/src/select_ui.c CHAR_SELECT_LAYOUTS REGEX "CharSelectLayoutMode" LIMIT_COUNT 1)
+if(CHAR_SELECT_LAYOUTS)
+    target_compile_definitions(dojo PRIVATE DOJO_CHAR_SELECT_LAYOUTS)
+endif()
 target_compile_options(dojo PRIVATE -std=gnu11 -fno-strict-aliasing -fwrapv -fno-omit-frame-pointer)
 add_custom_command(TARGET dojo POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SDL3_RUNTIME}" $<TARGET_FILE_DIR:dojo>
@@ -281,7 +305,7 @@ if(DOJO_PLATFORM STREQUAL "windows")
         -Wl,--error-limit=0
         -static)
 else()
-    target_link_libraries(dojo PRIVATE dojo_game dojo_lib SDL3 pthread)
+    target_link_libraries(dojo PRIVATE dojo_game dojo_lib SDL3 pthread m)
     # Fixed at 0x400000, not position-independent (every address the game sees fits 24 bits; a 32-bit program
     # on a 64-bit kernel has all 4 GB, the console's memory at 0x80000000 among them), the simulation's
     # sections gathered (linux.ld), and libSDL3.so.0 found beside the program.

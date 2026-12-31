@@ -49,6 +49,9 @@ built with, unmodified except that parts the build doesn't use were left out. Ea
 | `toolchain/deps/SDL3` | SDL 3 | zlib (`LICENSE.txt`) |
 | `toolchain/deps/Vulkan-Headers` | Vulkan headers | Apache 2.0 / MIT (`LICENSE.md`) |
 | `toolchain/deps/glslang` | glslang | BSD and others (`LICENSE.txt`) |
+| `src/dr_mp3.h` | dr_mp3 (the jukebox's MP3 decoding) | Public domain / MIT-0 |
+| `src/stb_vorbis.h`, `src/stb_truetype.h` | stb_vorbis, stb_truetype (Ogg Vorbis decoding, fonts) | Public domain / MIT |
+| `src/fonts` | Press Start 2P, DotGothic16 | SIL Open Font License (`*-OFL.txt`) |
 
 `Dojo.exe` is the launcher packaged with PyInstaller, which includes Python and Tcl/Tk (PSF and BSD-style
 licences) and a 64-bit SDL 3 (zlib), which it reads gamepads with.

@@ -45,3 +45,14 @@ toolchain-appimage/
 
 # Crash dumps from shell tools.
 *.stackdump
+
+# Fork additions: stale build dirs, editor backups, user music.
+
+build-release/
+*.bak
+music/*
+!music/.gitkeep
+
+# Art packs: never committed.
+/art/
+dojo-art*.zip

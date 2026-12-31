@@ -109,6 +109,25 @@
       "defaults": { "crt": "off" }
     },
     {
+      "id": "renderer", "label": "Renderer", "group": "Picture",
+      "help": "Takes effect on the next start. OpenGL needs 4.5; the software renderer draws at 1x.",
+      "choices": [
+        { "label": "Vulkan", "set": { "renderer": "auto" } },
+        { "label": "OpenGL", "set": { "renderer": "opengl" } },
+        { "label": "Software", "set": { "renderer": "software" } }
+      ],
+      "defaults": { "renderer": "auto" }
+    },
+    {
+      "id": "jukebox", "label": "Jukebox", "group": "Sound",
+      "help": "Your own music (mp3, ogg, wav) from the music folder in place of the game's. Choose what plays where in Dojo's launcher, or with F1 in the game. Takes effect on the next start.",
+      "choices": [
+        { "label": "Off (original)", "set": { "jukebox_enabled": "0" } },
+        { "label": "On", "set": { "jukebox_enabled": "1" } }
+      ],
+      "defaults": { "jukebox_enabled": "0" }
+    },
+    {
       "id": "bugs", "label": "Fix the original's bugs", "group": "Rules",
       "help": "Changes the game itself. Online, a rule holds only when both players have it on.",
       "choices": [

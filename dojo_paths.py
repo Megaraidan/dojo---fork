@@ -122,11 +122,13 @@ class AppPaths:
 
     def game_env(self, original=None):
         env = dict(os.environ if original is None else original)
+        env['DOJO_ART_DIR'] = str(self.data / 'art')
         if not self.windows:
             for name in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONHOME', 'PYTHONPATH', 'TCL_LIBRARY', 'TK_LIBRARY'):
                 env.pop(name, None)
             # SDL is found through the game's $ORIGIN rpath, never the launcher's x86_64 library path.
             env['DOJO_CONFIG_FILE'] = str(self.ini)
+            env['DOJO_MUSIC_DIR'] = str(self.data / 'music')
             env['SDL_APP_ID'] = 'dojo'
             env['SDL_VIDEO_X11_WMCLASS'] = 'dojo'
             if (self.resources / 'dojo.bmp').is_file():
