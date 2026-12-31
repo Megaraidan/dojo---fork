@@ -111,6 +111,24 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(m.prepare('disc.cue'), code)
             self.assertEqual((build / 'built.txt').is_file(), marked)
 
+    def test_play_builds_again_after_an_update(self):
+        m = self.module
+        m.PATHS.appimage = None
+        m.LAUNCHER_JSON = self.tmp.name + '/launcher.json'
+        m.GAME_LOG = self.tmp.name + '/dojo.log'
+        exe = Path(self.tmp.name) / 'dojo'
+        exe.write_bytes(b'game')
+        for built, prepared in (('0.0.1', 1), (m.DOJO_VERSION, 0)):
+            m.write_config(built_version=built)
+            with patch.object(m, 'headless_disc', return_value='disc.bin'), patch.object(m, 'select_build'), \
+                    patch.object(m, 'EXE', str(exe)), patch.object(m, 'preflight'), \
+                    patch.object(m, 'prepare', return_value=0) as prepare, \
+                    patch.object(m.ACTIVITY, 'spawn',
+                                 return_value=MagicMock(wait=MagicMock(return_value=0))) as spawn:
+                self.assertEqual(m.play('disc.cue'), 0)
+            self.assertEqual(prepare.call_count, prepared)
+            self.assertEqual(spawn.call_count, 1)
+
     def test_works_without_tk_until_the_window_is_wanted(self):
         with patch.dict('sys.modules', {'tkinter': None}):
             loader = importlib.machinery.SourceFileLoader('dojo_without_tk', self.module.__file__)

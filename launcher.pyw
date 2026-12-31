@@ -927,6 +927,11 @@ def play(path):
     if not os.path.isfile(EXE):
         print("The game hasn't been built yet. Set it up first.")
         return 1
+    if not PATHS.appimage and config.get("built_version") != DOJO_VERSION:
+        # Updated since: the folder still holds the last version's game (and its mark, so nothing asked for a build).
+        code = prepare(path)
+        if code:
+            return code
     with open(GAME_LOG, "w", encoding="utf-8", errors="replace") as log:
         try:
             preflight(PATHS)

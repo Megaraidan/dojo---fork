@@ -7,6 +7,35 @@ import shutil
 import subprocess
 
 
+# SDL 3.2.10 looks for pens through 32-bit libXi without checking that it was loaded, and calls address 0 on a system
+# that hasn't got it (a Steam Deck): SDL_Init crashes under X11. SDL's own later fix, which 3.2.30 has.
+PEN_FILE = 'src/video/x11/SDL_x11pen.c'
+PEN_BEFORE = """void X11_InitPen(SDL_VideoDevice *_this)
+{
+    SDL_VideoData *data = _this->internal;
+"""
+PEN_AFTER = """void X11_InitPen(SDL_VideoDevice *_this)
+{
+    /* Changed by Dojo (tools/linux_runtime.py), as later SDL releases have it. */
+    if (!X11_Xinput2IsInitialized()) {
+        return;  // we need XIQueryDevice() for this.
+    }
+
+    SDL_VideoData *data = _this->internal;
+"""
+
+
+def patch_sdl(source):
+    """Corrects the unpacked SDL source; an SDL this doesn't fit stops the build rather than ship the crash."""
+    path = Path(source) / PEN_FILE
+    text = path.read_text(encoding='utf-8')
+    if PEN_AFTER in text:
+        return
+    if text.count(PEN_BEFORE) != 1:
+        raise SystemExit('SDL has changed: check whether the pen fix in tools/linux_runtime.py is still needed')
+    path.write_text(text.replace(PEN_BEFORE, PEN_AFTER), encoding='utf-8')
+
+
 def build_sdl(root):
     root = Path(root)
     libc, version = platform.libc_ver()
@@ -15,6 +44,7 @@ def build_sdl(root):
     cmake = str(root / 'cmake/bin/cmake')
     ninja = str(root / 'ninja/ninja')
     source = root / '_sdl-source'
+    patch_sdl(source)
     for arch, bits in (('i686', '32'), ('x86_64', '64')):
         build = root / ('_sdl-build-' + arch)
         dest = root / 'deps/SDL3' / (arch + '-linux-gnu')
