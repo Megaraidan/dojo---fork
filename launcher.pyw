@@ -917,6 +917,14 @@ def prepare(path):
     return 0
 
 
+def open_game_log():
+    """dojo.log, emptied, for the game's output: appended to, because on Linux a seek the C library makes on the
+    game's stdout would otherwise leave a hole of some 180 MB of zeros in it."""
+    with open(GAME_LOG, "w"):
+        pass
+    return open(GAME_LOG, "a", encoding="utf-8", errors="replace")
+
+
 def play(path):
     """Runs the built game on the disc and waits for it, its output in dojo.log as when the window starts it."""
     disc = headless_disc(path)
@@ -932,7 +940,7 @@ def play(path):
         code = prepare(path)
         if code:
             return code
-    with open(GAME_LOG, "w", encoding="utf-8", errors="replace") as log:
+    with open_game_log() as log:
         try:
             preflight(PATHS)
             return ACTIVITY.spawn([EXE, os.path.abspath(disc)], cwd=GAME_CWD, env=PATHS.game_env(), stdout=log,
@@ -2214,7 +2222,7 @@ class Launcher:
                     pass
         try:
             preflight(PATHS)
-            with open(GAME_LOG, "w", encoding="utf-8", errors="replace") as log:
+            with open_game_log() as log:
                 self.game = ACTIVITY.spawn([EXE, os.path.abspath(self.disc_bin())], cwd=GAME_CWD,
                                            env=PATHS.game_env(), stdout=log, stderr=subprocess.STDOUT,
                                            creationflags=NO_WINDOW)

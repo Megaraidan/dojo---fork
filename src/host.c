@@ -1044,8 +1044,15 @@ int main(int argc, char **argv)
     } else {
         FindGameFolder();
     }
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
         HostFatal("SDL_Init: %s", SDL_GetError());
+    }
+    /* Without these there is still a game: a Linux system may have no 32-bit sound library. */
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+        fprintf(stderr, "no gamepads: %s\n", SDL_GetError());
+    }
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        fprintf(stderr, "no sound: %s\n", SDL_GetError());
     }
     /* dojo.ini (a scripted run keeps the defaults), then the environment for this session. */
     /* (DOJO_KEEP_SETTINGS: a test of dojo.ini itself reads and writes it all the same) */
