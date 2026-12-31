@@ -101,7 +101,7 @@ def main():
 Dojo: MIT (LICENSE). Zig: MIT and LLVM exceptions (toolchain/zig/LICENSE and lib).
 CMake: BSD (third_party/cmake/Copyright.txt). Ninja: Apache 2.0 (toolchain/ninja/COPYING).
 GNU C++ and GCC support libraries: GPL with the GCC Runtime Library Exception (toolchain/runtime64/licenses).
-SDL 3.2.10: zlib (toolchain/deps/SDL3/*/LICENSE.txt).
+SDL 3.2.10, with one correction (tools/linux_runtime.py, patch_sdl): zlib (toolchain/deps/SDL3/*/LICENSE.txt).
 Vulkan headers: Apache 2.0 / MIT (toolchain/deps/Vulkan-Headers/LICENSE.md).
 glslang: BSD and other licenses (toolchain/deps/glslang/LICENSE.txt).
 dr_mp3, stb_vorbis, stb_truetype: public domain / MIT (src/dr_mp3.h, src/stb_*.h).

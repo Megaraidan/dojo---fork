@@ -74,7 +74,8 @@ LINUX_PACKAGES = [
 # AppImage-only additions. The existing tarball toolchain remains linux-1.
 # SDL source checksum: mesonbuild/wrapdb tag sdl3_3.2.10-1, subprojects/sdl3.wrap.
 # Python and appimagetool checksums: publisher release-asset SHA-256 metadata.
-LINUX_APPIMAGE_VERSION = "linux-appimage-1"
+# 2: SDL no longer crashes without 32-bit libXi (linux_runtime.py).
+LINUX_APPIMAGE_VERSION = "linux-appimage-2"
 GLSLANG_SOURCE = ("https://github.com/KhronosGroup/glslang.git", "a8d28bd082bff18ffbe80996e922b012f915cf07")
 LINUX_APPIMAGE_PACKAGES = [p for p in LINUX_PACKAGES if not p[0].startswith("SDL3") and p[0] != "glslang"] + [
     ("SDL3 source", "https://github.com/libsdl-org/SDL/releases/download/release-3.2.10/SDL3-3.2.10.tar.gz",
