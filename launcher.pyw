@@ -3080,6 +3080,7 @@ class Launcher:
         bar.pack(fill="x", pady=(0, 8))
         ttk.Button(bar, text="Refresh", command=self.refresh_mods).pack(side="left")
         ttk.Button(bar, text="Open mods folder", command=self.open_mods_folder).pack(side="left", padx=6)
+        ttk.Button(bar, text="Open art folder", command=self.open_art_folder).pack(side="left", padx=6)
         ttk.Button(bar, text="Re-download clean source", command=self.redecomp_clean).pack(side="left", padx=6)
 
         self.mods_box = tk.Frame(tab, background=PANEL)
@@ -3099,6 +3100,15 @@ class Launcher:
             self.log.insert("end", text + "\n")
             self.log.see("end")
             self.log.configure(state="disabled")
+
+    def open_art_folder(self):
+        """Where an art pack's pictures go, for the mods that can show them (src/art.c)."""
+        folder = str(PATHS.data / "art")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            open_file(folder)
+        except OSError as e:
+            self._mod_log("could not open the art folder: %s" % e)
 
     def open_mods_folder(self):
         try:

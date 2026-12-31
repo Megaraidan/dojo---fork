@@ -122,6 +122,7 @@ class AppPaths:
 
     def game_env(self, original=None):
         env = dict(os.environ if original is None else original)
+        env['DOJO_ART_DIR'] = str(self.data / 'art')
         if not self.windows:
             for name in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONHOME', 'PYTHONPATH', 'TCL_LIBRARY', 'TK_LIBRARY'):
                 env.pop(name, None)
