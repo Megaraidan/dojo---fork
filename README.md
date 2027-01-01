@@ -162,7 +162,7 @@ The launcher's Settings tab and the in-game options menu (**F1**) change the sam
 | `aspect` | `auto`, `4:3`, `16:10`, `16:9`, `21:9`, `24:10`, `32:9` | Aspect ratio; `auto` matches the display. |
 | `scale` | 1 to 8 | Resolution as a multiple of the console's 320x240 (Vulkan only). |
 | `software` | 0 / 1 | 1: the software (CPU) renderer instead of Vulkan. |
-| `fullscreen`, `vsync`, `show_fps` | 0 / 1 | Full screen, v-sync, frame counter. |
+| `fullscreen`, `vsync`, `show_fps` | 0 / 1 | Full screen, v-sync, frame counter. In the Steam Deck's Game Mode the game is always full screen. |
 | `volume` | 0 to 100 | |
 | `analog_stick` | 0 / 1 | The left stick works the d-pad. |
 | `stick_deadzone` | 10 to 90 | How far, in percent, a stick goes before it counts as a direction. |

@@ -301,6 +301,26 @@ static void SetSimulationMargin(int margin)
     g_pcWideHeadings = (int)SDL_ceil(extra / 5.625);
 }
 
+/* Whether gamescope shows the game (the Steam Deck's Game Mode). It has no windows to speak of: it scales a
+ * window of another shape than the screen's to fit, with bars of its own around the picture's, so there the
+ * game always fills the screen, whatever the full screen setting says. */
+static int InGamescope(void)
+{
+    static int in = -1;
+    if (in < 0) {
+        const char *display = SDL_getenv("GAMESCOPE_WAYLAND_DISPLAY");
+        const char *desktop = SDL_getenv("XDG_CURRENT_DESKTOP");
+        in = (display && *display) || (desktop && SDL_strcasecmp(desktop, "gamescope") == 0);
+    }
+    return in;
+}
+
+/* Gives the window the full screen setting. */
+static void ApplyFullscreen(void)
+{
+    SDL_SetWindowFullscreen(sWindow, g_settings.fullscreen || InGamescope());
+}
+
 static int sRunningAspect; /* the SETTINGS_ASPECTS index the session runs with, -1 for another */
 static int sOwnMargin;     /* this machine's widescreen margin (an online match runs another) */
 static int sDisplayW, sDisplayH; /* the display "auto" took its shape from */
@@ -627,8 +647,9 @@ static void PumpEvents(void)
             break;
         case SDL_EVENT_KEY_DOWN:
             if (e.key.scancode == SDL_SCANCODE_F11) {
-                g_settings.fullscreen = !(SDL_GetWindowFlags(sWindow) & SDL_WINDOW_FULLSCREEN);
-                SDL_SetWindowFullscreen(sWindow, g_settings.fullscreen);
+                g_settings.fullscreen = InGamescope() ? !g_settings.fullscreen
+                                                      : !(SDL_GetWindowFlags(sWindow) & SDL_WINDOW_FULLSCREEN);
+                ApplyFullscreen();
                 SettingsSave();
             }
             break;
@@ -987,7 +1008,7 @@ static void ApplySetting(OverlayChange change)
         }
         break;
     case OVERLAY_CHANGE_FULLSCREEN:
-        SDL_SetWindowFullscreen(sWindow, g_settings.fullscreen);
+        ApplyFullscreen();
         break;
     case OVERLAY_CHANGE_VSYNC:
         sDriverPaces = sSlowPresents = 0; /* looked for again */
@@ -1079,12 +1100,22 @@ static void GameEntry(void)
     sQuit = 1;
 }
 
+/* The size a window opens with: in gamescope the whole screen, so the picture has its shape from the start. */
+static void WindowSize(int width, int height, int *outWidth, int *outHeight)
+{
+    const SDL_DisplayMode *mode = InGamescope() ? SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()) : NULL;
+    *outWidth = mode && mode->w > 0 && mode->h > 0 ? mode->w : width;
+    *outHeight = mode && mode->w > 0 && mode->h > 0 ? mode->h : height;
+}
+
 /* Creates the window for one renderer and starts it; 0 (with no window left) if it cannot. A hardware
  * renderer draws at the scale setting (default 4) times the console's resolution; the software one at 1x
  * on the CPU. The saved picture settings are applied to a hardware renderer at once. */
 static int TryVulkan(int hidden)
 {
-    sWindow = SDL_CreateWindow("Dojo", 1600, 900,
+    int width, height;
+    WindowSize(1600, 900, &width, &height);
+    sWindow = SDL_CreateWindow("Dojo", width, height,
                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | (hidden ? SDL_WINDOW_HIDDEN : 0));
     if (!sWindow) {
         return 0;
@@ -1104,6 +1135,7 @@ static int TryVulkan(int hidden)
 
 static int TryOpenGL(int hidden)
 {
+    int width, height;
     if (!SDL_GL_LoadLibrary(NULL)) {
         return 0;
     }
@@ -1115,7 +1147,8 @@ static int TryOpenGL(int hidden)
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
     SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0);
-    sWindow = SDL_CreateWindow("Dojo", 1600, 900,
+    WindowSize(1600, 900, &width, &height);
+    sWindow = SDL_CreateWindow("Dojo", width, height,
                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL | (hidden ? SDL_WINDOW_HIDDEN : 0));
     if (!sWindow) {
         SDL_GL_UnloadLibrary();
@@ -1135,7 +1168,9 @@ static int TryOpenGL(int hidden)
 
 static void TrySoftware(void)
 {
-    sWindow = SDL_CreateWindow("Dojo", 1280, 960,
+    int width, height;
+    WindowSize(1280, 960, &width, &height);
+    sWindow = SDL_CreateWindow("Dojo", width, height,
                                SDL_WINDOW_RESIZABLE | (SDL_getenv("DOJO_HIDDEN") ? SDL_WINDOW_HIDDEN : 0));
     if (!sWindow) {
         HostFatal("SDL_CreateWindow: %s", SDL_GetError());
@@ -1296,8 +1331,8 @@ int main(int argc, char **argv)
         }
     }
     SDL_SetWindowTitle(sWindow, "Dojo   (F1: options)");
-    if (g_settings.fullscreen) {
-        SDL_SetWindowFullscreen(sWindow, true);
+    if (g_settings.fullscreen || InGamescope()) {
+        ApplyFullscreen();
     }
     {
         SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, SPU_SAMPLE_RATE};

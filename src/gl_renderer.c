@@ -1144,7 +1144,8 @@ static void DrawPicture(int program, int pipe, GLuint source, const float uv[4],
         h = (float)height;
         w = h * aspect;
     }
-    gl.Viewport((int)((width - w) / 2), (int)((height - h) / 2), (int)w, (int)h);
+    /* Rounded: a picture of the target's own shape can come out a hair under it, and would lose a line. */
+    gl.Viewport((int)((width - w) / 2 + 0.5f), (int)((height - h) / 2 + 0.5f), (int)(w + 0.5f), (int)(h + 0.5f));
     gl.Disable(GL_SCISSOR_TEST);
     gl.UseProgram(G.programs[program]);
     gl.BindVertexArray(G.quadVao);

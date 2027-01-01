@@ -147,6 +147,7 @@ static struct {
     VkSwapchainKHR swapchain;
     VkFormat swapFormat;
     VkExtent2D swapExtent;
+    int swapWindowW, swapWindowH; /* the window's size when the swapchain was made */
     uint32_t swapCount;
     VkImage swapImages[MAX_SWAPCHAIN_IMAGES];
     VkImageView swapViews[MAX_SWAPCHAIN_IMAGES];
@@ -865,13 +866,12 @@ static void CreateSwapchain(void)
             }
         }
     }
+    SDL_GetWindowSizeInPixels(V.window, &V.swapWindowW, &V.swapWindowH);
     if (caps.currentExtent.width != UINT32_MAX) {
         V.swapExtent = caps.currentExtent;
     } else {
-        int w, h;
-        SDL_GetWindowSizeInPixels(V.window, &w, &h);
-        V.swapExtent.width = (uint32_t)w;
-        V.swapExtent.height = (uint32_t)h;
+        V.swapExtent.width = (uint32_t)V.swapWindowW;
+        V.swapExtent.height = (uint32_t)V.swapWindowH;
     }
     if (V.swapExtent.width == 0 || V.swapExtent.height == 0) {
         return; /* minimized */
@@ -1530,10 +1530,18 @@ void VkRendererPresent(float aspect)
     Push push;
     VkPresentInfoKHR present = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     float w, h;
+    int windowW, windowH;
 
     if (SDL_GetWindowFlags(V.window) & SDL_WINDOW_HIDDEN) {
         SubmitAndWait(VK_NULL_HANDLE, VK_NULL_HANDLE); /* a test's hidden window: drawn, never shown */
         return;
+    }
+    if (V.swapchain && SDL_GetWindowSizeInPixels(V.window, &windowW, &windowH) &&
+        (windowW != V.swapWindowW || windowH != V.swapWindowH)) {
+        /* Resized: not every driver or compositor says the swapchain is out of date, some stretch it. */
+        SubmitAndWait(VK_NULL_HANDLE, VK_NULL_HANDLE);
+        vkDeviceWaitIdle(V.device);
+        CreateSwapchain();
     }
     if (!V.swapchain || V.swapExtent.width == 0) {
         CreateSwapchain();
