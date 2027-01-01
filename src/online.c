@@ -31,6 +31,7 @@
 #include "host.h"
 #include "pc_rules.h"
 #include "pc_hill.h"
+#include "pc_gameui.h"
 #include "context.h"
 #include "kernel_port.h"
 #include "cdrom.h"
@@ -359,6 +360,11 @@ static void BringOfflineBack(void)
     SetMatchGame(HostOwnTicksPerFrame(), HostOfflineRules(g_pcRules), 0, 0); /* (the state's own, just loaded) */
     NetplaySetCardsOff(0);
     HostResetPacing();
+}
+
+int PcSkipTitles(void)
+{
+    return g_settings.skipTitles && !O.preparing && !O.offlineSaved && !NetplayOnlineSimulation();
 }
 
 /* Runs the game one field with these controllers, unseen and unheard. */

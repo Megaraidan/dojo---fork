@@ -16,7 +16,7 @@ const char *const SETTINGS_CHAR_SELECT_LAYOUTS[SETTINGS_CHAR_SELECT_LAYOUT_COUNT
 int g_charSelectLayout, g_customPortraits; /* pc_rules.h: the game reads them live */
 
 Settings g_settings = {0, 4, SETTINGS_ASPECT_AUTO, SETTINGS_RENDERER_AUTO, 0, 0, 100, 0, 0, 50, 100, 1, 0, {"auto", "auto"}, {"", ""}, {{0}}, {0},
-                       "", "dojo-matchmaker.fly.dev:7777", 7778, 1, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 0};
+                       "", "dojo-matchmaker.fly.dev:7777", 7778, 1, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 0};
 
 static int sScripted;
 
@@ -31,6 +31,7 @@ static const struct {
     {"rumble", &g_settings.rumble},     {"dualsense_haptics", &g_settings.haptics},
     {"online_delay", &g_settings.onlineDelay},  {"quick_ping_limit", &g_settings.quickMaxPing},
     {"online_first_to", &g_settings.firstTo},
+    {"skip_titles", &g_settings.skipTitles},
     {"fix_original_bugs", &g_settings.fixBugs}, {"extras", &g_settings.extras},
     {"japanese_blood", &g_settings.jpBlood},
     {"bosses_select", &g_settings.bosses}, {"other_costumes", &g_settings.costumes},
@@ -201,6 +202,7 @@ void SettingsLoad(int scripted)
     g_settings.onlineDelay = Clamp(g_settings.onlineDelay, -1, 8);
     g_settings.quickMaxPing = Clamp(g_settings.quickMaxPing, 0, 1000);
     g_settings.firstTo = Clamp(g_settings.firstTo, 0, 9);
+    g_settings.skipTitles = Clamp(g_settings.skipTitles, 0, 1);
     g_settings.fixBugs = Clamp(g_settings.fixBugs, 0, 1);
     g_settings.extras = Clamp(g_settings.extras, 0, 1);
     g_settings.jpBlood = Clamp(g_settings.jpBlood, 0, 1);

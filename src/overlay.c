@@ -15,6 +15,7 @@
 #include "pc_art.h"
 #include "pc_rules.h" /* the select screen's looks: kept in step with the settings below */
 #include "jukebox.h"
+#include "movepage.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h" /* vendored single header (like dr_mp3.h/stb_vorbis.h): system-font text for the overlay */
@@ -41,7 +42,7 @@ static int sJukeboxTarget, sJukeboxFilter, sJukeboxTrackRows;
 static char sJukeboxTracksTitle[64];
 enum {
     OPT_FPS, OPT_SCALE, OPT_ASPECT, OPT_RENDERER, OPT_DOWNSAMPLE, OPT_CRT, OPT_CURVATURE, OPT_DISPLAY, OPT_VSYNC,
-    OPT_VOLUME, OPT_COUNTER, OPT_DELAY, OPT_QUICK_PING, OPT_FIRST_TO, OPT_FIX_BUGS, OPT_EXTRAS, OPT_BLOOD,
+    OPT_VOLUME, OPT_COUNTER, OPT_SKIP_TITLES, OPT_DELAY, OPT_QUICK_PING, OPT_FIRST_TO, OPT_FIX_BUGS, OPT_EXTRAS, OPT_BLOOD,
     OPT_BACK,
     OPT_COUNT
 };
@@ -79,7 +80,7 @@ static const char *const sJukeboxLabels[JB_TARGET_FIRST] = {"Custom music",    "
 static const char *const sJukeboxTracksFixed[5] = {"Order", "Repeat", "Assignment", "Restart", "Back"};
 static const char *const sOptionLabels[OPT_COUNT] = {
     "Frame rate", "Resolution", "Aspect ratio", "Renderer", "Downsampling", "CRT", "CRT curvature", "Display",
-    "VSync", "Volume", "Frame counter", "Online input delay", "Quick play filter", "Private match set", "Original bugs", "Extras", "Blood", "Back",
+    "VSync", "Volume", "Frame counter", "At launch", "Online input delay", "Quick play filter", "Private match set", "Original bugs", "Extras", "Blood", "Back",
 };
 static const char *const sControlLabels[CTL_BIND] = {
     "Player 1 gamepad", "Player 2 gamepad", "Keyboard & mouse", "Left stick moves", "Stick dead zone", "Rumble",
@@ -388,6 +389,9 @@ static void ChangeOption(int dir)
         break;
     case OPT_COUNTER:
         s->showFps = !s->showFps;
+        break;
+    case OPT_SKIP_TITLES:
+        s->skipTitles = !s->skipTitles; /* for the next start */
         break;
     case OPT_FIX_BUGS:
         s->fixBugs = !s->fixBugs;
@@ -1298,6 +1302,9 @@ static void OptionValue(int row, char *out, size_t size)
         break;
     case OPT_COUNTER:
         snprintf(out, size, "%s", s->showFps ? "On" : "Off");
+        break;
+    case OPT_SKIP_TITLES:
+        snprintf(out, size, "%s", s->skipTitles ? "Straight to the main menu" : "Logo and opening");
         break;
     /* The rules: online, each holds when both players have it on (from the next match). */
     case OPT_FIX_BUGS:
@@ -2409,7 +2416,9 @@ static void DrawBackHold(void)
 /* The game's menu, a panel over the middle of the picture, and its hold bar. */
 static void DrawGameUi(void)
 {
-    if (sGameMenuUntil && sGameCount > 0) {
+    if (MovePageShown()) {
+        MovePageDraw(sDraw, OVERLAY_WIDTH, OVERLAY_HEIGHT);
+    } else if (sGameMenuUntil && sGameCount > 0) {
         const float rowH = 28, w = 280, h = 52 + rowH * (float)sGameCount, x = (OVERLAY_WIDTH - w) / 2,
                     y = (OVERLAY_HEIGHT - h) / 2;
         int i;
@@ -2449,6 +2458,10 @@ static void Update(void)
     if (sGameMenuUntil && now > sGameMenuUntil) {
         sGameMenuUntil = 0;
         sGameCount = 0;
+        sDirty = 1;
+    }
+    MovePageShown(); /* (its time may be up) */
+    if (MovePageChanged()) {
         sDirty = 1;
     }
     if (sGameHoldUntil && now > sGameHoldUntil) {
@@ -2572,7 +2585,8 @@ const uint32_t *OverlayPicture(int *changed)
 {
     int show;
     Update();
-    show = sOpen || g_settings.showFps || sBanner[0] || sToast[0] || sBackShown || sGameMenuUntil || sGameHoldUntil;
+    show = sOpen || g_settings.showFps || sBanner[0] || sToast[0] || sBackShown || sGameMenuUntil || sGameHoldUntil ||
+           MovePageShown();
     *changed = 0;
     if (!sDraw || !show) {
         if (sShown) {

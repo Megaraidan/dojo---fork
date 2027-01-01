@@ -42,6 +42,24 @@ int InputMenuCombo(const SDL_Event *e);
 int InputBindingFromEvent(const SDL_Event *e, int pad);
 void InputBindingName(int binding, char *out, size_t size);
 
+/* How to show a console button to a player: as what they last used (their gamepad, or the keyboard) has it. */
+typedef enum InputLook {
+    INPUT_LOOK_NAME, /* `name`, in a box */
+    INPUT_LOOK_CROSS, INPUT_LOOK_CIRCLE, INPUT_LOOK_SQUARE, INPUT_LOOK_TRIANGLE,
+    INPUT_LOOK_LETTER, /* a face button with the letter in `name` */
+    INPUT_LOOK_ARROW   /* `way`, one of PadRead's four directions */
+} InputLook;
+typedef struct InputPromptLook {
+    InputLook kind;
+    int key;      /* on the keyboard or mouse */
+    int coloured; /* a letter in Xbox's colours */
+    unsigned way;
+    char name[8];
+} InputPromptLook;
+void InputPrompt(int player, unsigned mask, InputPromptLook *look);
+/* A number that changes when any player's prompts do. */
+unsigned InputPromptLooks(void);
+
 /* Player `player`'s gamepad: steps through auto, none and the connected gamepads; describes the choice. */
 void InputStepPlayerPad(int player, int dir);
 void InputDescribePlayerPad(int player, char *out, size_t size);

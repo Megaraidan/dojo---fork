@@ -86,6 +86,7 @@ static int sPadCount;
 static int sMenuHeld[MAX_PADS];      /* the menu's combination held on each gamepad, at its last event */
 static unsigned sMenuSlots[MAX_PADS]; /* which of its inputs the events say are held (a bit for each) */
 static int sPlayerPad[2] = {-1, -1}; /* an index into sPads, or -1 */
+static int sLastUsed[2];             /* what each player last pressed: 0 nothing yet, 1 a gamepad, 2 the keyboard */
 static Haptics sHaptics[2];          /* each player's, while their gamepad is a wired DualSense */
 static Uint64 sHapticsRetry;         /* when to look for a DualSense's sound device again */
 static int sRumbleSent[2] = {-1, -1};
@@ -300,6 +301,7 @@ unsigned InputButtons(int player)
         for (slot = 0; slot < SETTINGS_BIND_SLOTS; slot++) {
             if (BindingHeld(g_settings.binds[i][slot], pad, keys, mouse)) {
                 buttons |= INPUT_BUTTONS[i].mask;
+                sLastUsed[player] = slot < INPUT_PAD_SLOTS ? 1 : 2;
                 break;
             }
         }
@@ -308,8 +310,12 @@ unsigned InputButtons(int player)
         /* The left stick as the d-pad, past the dead zone. */
         int on = g_settings.deadzone * 32767 / 100;
         int x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-        buttons |= (y < -on ? 1u << 12 : 0) | (x > on ? 1u << 13 : 0) | (y > on ? 1u << 14 : 0) |
-                   (x < -on ? 1u << 15 : 0);
+        unsigned stick = (y < -on ? 1u << 12 : 0) | (x > on ? 1u << 13 : 0) | (y > on ? 1u << 14 : 0) |
+                         (x < -on ? 1u << 15 : 0);
+        buttons |= stick;
+        if (stick) {
+            sLastUsed[player] = 1;
+        }
     }
     return buttons;
 }
@@ -396,9 +402,8 @@ static const char *PadButtonName(SDL_GamepadType type, SDL_GamepadButton button)
     }
 }
 
-void InputBindingName(int binding, char *out, size_t size)
+static void BindingNameFor(SDL_GamepadType type, int binding, char *out, size_t size)
 {
-    SDL_GamepadType type = NamingType();
     int code = binding & 0xFFFF;
     int ps = type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
     int nintendo = type >= SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO && type <= SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
@@ -445,6 +450,144 @@ void InputBindingName(int binding, char *out, size_t size)
         snprintf(out, size, "None");
         return;
     }
+}
+
+void InputBindingName(int binding, char *out, size_t size)
+{
+    BindingNameFor(NamingType(), binding, out, size);
+}
+
+/* DOJO_PROMPTS=ps, xbox, switch or keys: the prompts as with that, for tests. */
+static int TestPrompts(SDL_GamepadType *type)
+{
+    const char *test = SDL_getenv("DOJO_PROMPTS");
+    if (!test) {
+        return 0;
+    }
+    *type = strcmp(test, "xbox") == 0     ? SDL_GAMEPAD_TYPE_XBOXONE
+            : strcmp(test, "switch") == 0 ? SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
+                                          : SDL_GAMEPAD_TYPE_PS5;
+    return strcmp(test, "keys") == 0 ? 2 : 1;
+}
+
+/* What a player's prompts show: 1 their gamepad, its type in `type`, or 2 the keyboard. */
+static int PromptDevice(int player, SDL_GamepadType *type)
+{
+    int pad = sPlayerPad[player] >= 0, keys = g_settings.keyboardPlayer == player;
+    int test = TestPrompts(type);
+    if (test) {
+        return test;
+    }
+    *type = pad ? SDL_GetGamepadType(sPads[sPlayerPad[player]].pad) : SDL_GAMEPAD_TYPE_STANDARD;
+    if (pad && !(keys && sLastUsed[player] == 2)) {
+        return 1;
+    }
+    return keys ? 2 : 1;
+}
+
+unsigned InputPromptLooks(void)
+{
+    unsigned looks = 0;
+    int p;
+    for (p = 0; p < 2; p++) {
+        SDL_GamepadType type;
+        int device = PromptDevice(p, &type);
+        looks = looks << 8 | (unsigned)device << 5 | (unsigned)type;
+    }
+    return looks;
+}
+
+/* Long key names, shortened to fit among the others. */
+static void ShortName(const char *name, char *out, size_t size)
+{
+    static const char *const shorter[][2] = {
+        {"Left Shift", "LShft"}, {"Right Shift", "RShft"}, {"Left Ctrl", "LCtrl"}, {"Right Ctrl", "RCtrl"},
+        {"Left Alt", "LAlt"},    {"Right Alt", "RAlt"},    {"Backspace", "Bksp"},  {"Return", "Enter"},
+        {"Escape", "Esc"},       {"Left click", "LMB"},    {"Right click", "RMB"}, {"Mid click", "MMB"},
+        {"Left GUI", "LWin"},    {"Right GUI", "RWin"},    {"PageUp", "PgUp"},     {"PageDown", "PgDn"},
+        {"CapsLock", "Caps"},    {"Options", "Opt"},       {"Select", "Sel"},
+    };
+    size_t i;
+    for (i = 0; i < sizeof(shorter) / sizeof(shorter[0]); i++) {
+        if (strcmp(name, shorter[i][0]) == 0) {
+            name = shorter[i][1];
+            break;
+        }
+    }
+    if (strncmp(name, "Keypad ", 7) == 0) {
+        snprintf(out, size, "K%s", name + 7);
+    } else if (strncmp(name, "Mouse ", 6) == 0) {
+        snprintf(out, size, "M%s", name + 6);
+    } else {
+        snprintf(out, size, "%s", name);
+    }
+    if (strlen(out) > 6) {
+        out[6] = 0;
+    }
+}
+
+void InputPrompt(int player, unsigned mask, InputPromptLook *look)
+{
+    static const struct {
+        int key;
+        int pad;
+        unsigned way;
+    } arrows[4] = {{SDL_SCANCODE_UP, SDL_GAMEPAD_BUTTON_DPAD_UP, 1 << 12},
+                   {SDL_SCANCODE_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 1 << 13},
+                   {SDL_SCANCODE_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 1 << 14},
+                   {SDL_SCANCODE_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 1 << 15}};
+    SDL_GamepadType type;
+    int device = PromptDevice(player, &type), first, binding = 0, i;
+    char name[40];
+
+    memset(look, 0, sizeof(*look));
+    for (i = 0; i < SETTINGS_BUTTONS && INPUT_BUTTONS[i].mask != mask; i++) {
+    }
+    if (i == SETTINGS_BUTTONS) {
+        snprintf(look->name, sizeof(look->name), "?");
+        return;
+    }
+    first = device == 2 ? INPUT_PAD_SLOTS : 0;
+    binding = g_settings.binds[i][first] ? g_settings.binds[i][first] : g_settings.binds[i][first + 1];
+    look->key = device == 2;
+    for (i = 0; i < 4; i++) {
+        if (binding == INPUT_BIND_KEY(arrows[i].key) || binding == INPUT_BIND_PAD(arrows[i].pad)) {
+            look->kind = INPUT_LOOK_ARROW;
+            look->way = arrows[i].way;
+            return;
+        }
+    }
+    if (device == 1 && INPUT_BIND_KIND(binding) == INPUT_BIND_PAD(0) &&
+        (binding & 0xFFFF) <= SDL_GAMEPAD_BUTTON_NORTH) {
+        /* a controller SDL can't name has the console's shapes, in their places */
+        SDL_GamepadButton button = (SDL_GamepadButton)(binding & 0xFFFF);
+        SDL_GamepadButtonLabel label = SDL_GetGamepadButtonLabelForType(type, button);
+        if (label == SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN) {
+            label = SDL_GetGamepadButtonLabelForType(SDL_GAMEPAD_TYPE_PS5, button);
+        }
+        switch (label) {
+        case SDL_GAMEPAD_BUTTON_LABEL_CROSS: look->kind = INPUT_LOOK_CROSS; return;
+        case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: look->kind = INPUT_LOOK_CIRCLE; return;
+        case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: look->kind = INPUT_LOOK_SQUARE; return;
+        case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: look->kind = INPUT_LOOK_TRIANGLE; return;
+        default:
+            look->kind = INPUT_LOOK_LETTER;
+            look->coloured = type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE;
+            snprintf(look->name, sizeof(look->name), "%c",
+                     label == SDL_GAMEPAD_BUTTON_LABEL_A   ? 'A'
+                     : label == SDL_GAMEPAD_BUTTON_LABEL_B ? 'B'
+                     : label == SDL_GAMEPAD_BUTTON_LABEL_X ? 'X'
+                                                           : 'Y');
+            return;
+        }
+    }
+    if (!binding) {
+        snprintf(look->name, sizeof(look->name), "--");
+        return;
+    }
+    BindingNameFor(type == SDL_GAMEPAD_TYPE_STANDARD || type == SDL_GAMEPAD_TYPE_UNKNOWN ? SDL_GAMEPAD_TYPE_PS5 : type,
+                   binding, name, sizeof(name));
+    ShortName(name, look->name, sizeof(look->name));
 }
 
 /* Choices: 0 auto, 1 none, 2 and on the connected gamepads. */

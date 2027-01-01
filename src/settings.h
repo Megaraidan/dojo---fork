@@ -34,6 +34,7 @@ typedef struct Settings {
     int onlineDelay; /* online input delay in fields: -1 picks the least the connection allows */
     int quickMaxPing; /* quick play turns down an opponent further than this (ms, 0: any) for its first 30 s */
     int firstTo;    /* an online set's length: the first to win this many bouts (0: no end) */
+    int skipTitles; /* from power-on straight to the main menu */
     /* The rules (pc_rules.h); online, each holds only when both players have it on. */
     int fixBugs;    /* the original game's bugs fixed */
     int extras;     /* what the disc holds that play never reached */

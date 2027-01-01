@@ -1280,6 +1280,9 @@ int main(int argc, char **argv)
             g_settings.arenas = !!(rules & PC_RULE_ARENAS);
             g_settings.fastLoading = !!(rules & PC_RULE_FAST_LOADING);
         }
+        if (SDL_getenv("DOJO_SKIP_TITLES")) {
+            g_settings.skipTitles = atoi(SDL_getenv("DOJO_SKIP_TITLES")) != 0;
+        }
         if (SDL_getenv("DOJO_SELECT_LAYOUT")) {
             g_settings.charSelectLayout = g_charSelectLayout = atoi(SDL_getenv("DOJO_SELECT_LAYOUT")) == 2;
         }

@@ -164,6 +164,7 @@ The launcher's Settings tab and the in-game options menu (**F1**) change the sam
 | `software` | 0 / 1 | 1: the software (CPU) renderer instead of Vulkan. |
 | `fullscreen`, `vsync`, `show_fps` | 0 / 1 | Full screen, v-sync, frame counter. In the Steam Deck's Game Mode the game is always full screen. |
 | `volume` | 0 to 100 | |
+| `skip_titles` | 0 / 1 | 1: start at the main menu, past the logo and the opening. |
 | `analog_stick` | 0 / 1 | The left stick works the d-pad. |
 | `stick_deadzone` | 10 to 90 | How far, in percent, a stick goes before it counts as a direction. |
 | `rumble` | 0 to 100 | Rumble strength; 0 is off. |
@@ -295,6 +296,10 @@ reachable). `DOJO_NET_DELAY` sets the input delay in fields (default 2; the two
 take the larger). The window title shows the round trip, the rollbacks and any desync. Memory cards are off in
 an online match. `DOJO_NET_LAG` (ms) and `DOJO_NET_LOSS` (percent) simulate a bad network.
 
+The pause menu's **Move List** shows both fighters' moves, a stance at a time (left and right), with the moves every
+weapon has in the middle. They are read from the motion archive the bout has loaded (`src/movelist.c`), so they are the
+game's own for every weapon and character, and are shown (`src/movepage.c`) as the buttons or keys each player is using.
+
 Keyboard: arrows, Z square, X cross, C circle, S triangle, Q L1, E R1, 1 L2, 3 R2, Enter start, Backspace
 select; F11 full screen (all rebindable in F1, Controls). Saves go to `saves/bu00`. `DOJO_MENU_KEYS`
 ("Down,Down,Return", SDL key names) presses keys in the menu `DOJO_MENU_AT` opens, for testing its pages.
@@ -312,7 +317,7 @@ stderr), `DOJO_DUMP_DESYNC` (netplay saves its state before a field the two mach
 sample to the next, for testing netplay's per-tick input), `DOJO_DUMP_SETTLED=field` and `DOJO_DUMP_WATCH=field`
 (a player's settled state before that field, a spectator's; `all` for every checked field to 600), and
 `DOJO_QUICK_MAX_PING`, `DOJO_FIRST_TO` (those settings, for a test), `DOJO_RULES` (the rules as bits: 1 bugs
-fixed, 2 extras, 4 Japanese blood, 8 bosses, 16 other costumes, 32 more arenas, 64 faster loading; a `DOJO_NET` test's two machines must be given the same), `DOJO_SELECT_LAYOUT=1|2` and `DOJO_CUSTOM_PORTRAITS=0|1` (those settings), `DOJO_LOG_FPS` (the frame counter to the log), `DOJO_DISPLAY_HZ` (as if the display ran at that rate), `DOJO_KEEP_SETTINGS` (a hidden or scripted run reads and writes dojo.ini after all, for testing it), `DOJO_REPLAY=file` (plays a replay from
+fixed, 2 extras, 4 Japanese blood, 8 bosses, 16 other costumes, 32 more arenas, 64 faster loading; a `DOJO_NET` test's two machines must be given the same), `DOJO_SKIP_TITLES=0|1`, `DOJO_SELECT_LAYOUT=1|2` and `DOJO_CUSTOM_PORTRAITS=0|1` (those settings), `DOJO_PROMPTS=ps|xbox|switch|keys` (the move list's buttons as with that), `DOJO_LOG_FPS` (the frame counter to the log), `DOJO_DISPLAY_HZ` (as if the display ran at that rate), `DOJO_KEEP_SETTINGS` (a hidden or scripted run reads and writes dojo.ini after all, for testing it), `DOJO_REPLAY=file` (plays a replay from
 `replays/`), `DOJO_HIDDEN` (no window on the screen, the software renderer and the default settings, dojo.ini neither read
 nor written: for tests run while someone uses the machine; with `DOJO_RENDERER=vulkan`, Vulkan draws into a
 hidden window it never presents to), `DOJO_DOWNSAMPLE`, `DOJO_CRT`, `DOJO_CRT_CURVATURE` (those settings),

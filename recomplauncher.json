@@ -128,6 +128,15 @@
       "defaults": { "jukebox_enabled": "0" }
     },
     {
+      "id": "titles", "label": "At launch", "group": "Game",
+      "help": "Start with the logo and the opening, or go straight to the main menu.",
+      "choices": [
+        { "label": "Logo and opening (original)", "set": { "skip_titles": "0" } },
+        { "label": "Straight to the main menu", "set": { "skip_titles": "1" } }
+      ],
+      "defaults": { "skip_titles": "0" }
+    },
+    {
       "id": "bugs", "label": "Fix the original's bugs", "group": "Rules",
       "help": "Changes the game itself. Online, a rule holds only when both players have it on, and never in quick play.",
       "choices": [

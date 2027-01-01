@@ -55,7 +55,7 @@ DECOMP_DIR = str(PATHS.decomp)
 
 # The decompilation, with Dojo's changes, this version is built from: a branch of a fork of the decompilation,
 # fetched at this exact commit.
-DECOMP_COMMIT = "a747109f1e8b23b5278187e01367cf0dbb2a3e9b"
+DECOMP_COMMIT = "49d073c4c8a7af867c9fecb74854bf31bac1a5ae"
 DECOMP_URL = "https://github.com/tisquantum/bushido/archive/%s.zip" % DECOMP_COMMIT
 DECOMP_STAMP = ".dojo-decomp"
 BUILD_DIR = str(PATHS.build)
@@ -286,7 +286,7 @@ DEFAULTS = {
     "fps": 0, "scale": 4, "renderer": "auto", "fullscreen": 0, "vsync": 0, "volume": 100, "show_fps": 0,
     "analog_stick": 0, "p2p_port": 7778, "watch_hill": 1, "offline": 0, "stick_deadzone": 50, "rumble": 100,
     "dualsense_haptics": 1, "keyboard_player": 1, "online_delay": -1, "quick_ping_limit": 0,
-    "online_first_to": 0, "fix_original_bugs": 0, "extras": 0, "japanese_blood": 0,
+    "online_first_to": 0, "skip_titles": 0, "fix_original_bugs": 0, "extras": 0, "japanese_blood": 0,
     "downsample": "off", "crt": "off", "crt_curvature": 0,
     "bosses_select": 0, "char_select_layout": "mode1", "other_costumes": 0, "more_arenas": 0, "faster_loading": 0,
     "custom_portraits": 0,
@@ -1732,6 +1732,8 @@ class Launcher:
         combo(9, 0, "CRT look (GPU)", "crt", ["Off", "Scanlines", "Aperture grille", "Shadow mask"],
               ["off", "scanlines", "aperture", "mask"])
         check(10, 0, "Curved CRT glass", "crt_curvature")
+
+        check(11, 0, "Skip the titles: start at the main menu", "skip_titles")
 
         section(12, 0, "Rules and mods (off is the original game)")
         check(13, 0, "Fix the original game's bugs", "fix_original_bugs")
