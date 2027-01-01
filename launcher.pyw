@@ -38,7 +38,7 @@ from dojo_paths import AppPaths
 from dojo_runtime import Activity, preflight
 import dojo_update
 
-DOJO_VERSION = "0.1.18"
+DOJO_VERSION = "0.1.19"
 
 WINDOWS = sys.platform == "win32"   # else Linux: run as `python3 launcher.pyw`, the toolchain fetched by it
 # Windows keeps everything in the folder of Dojo.exe (in a checkout, of this file); Linux keeps the player's files
